@@ -1,0 +1,13 @@
+# AI/BI dashboard "Applebee's Register Risk", deployed with the bundle (databricks bundle deploy).
+# The dashboard definition is generated from code: python src/dashboards/build_dashboard.py
+# (datasets in src/dashboards/datasets.py read only the gold tables). Five pages: overview, restaurants,
+# review cases, restaurant deep dive, trust (score sanity check + data quality).
+# embed_credentials: viewers see the data through the publisher's access, so a manager needs no table grants.
+
+resources:
+  dashboards:
+    register_risk_dashboard:
+      display_name: "Applebee's Register Risk Command Center"
+      file_path: ../../src/dashboards/register_risk.lvdash.json
+      warehouse_id: ${var.warehouse_id}
+      embed_credentials: true

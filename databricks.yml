@@ -1,6 +1,6 @@
 # Databricks Asset Bundle: the whole Phase 2 project as code.
 # One command creates everything in the workspace:
-#   databricks bundle deploy      -> schemas, landing volume, pipeline and job
+#   databricks bundle deploy      -> schemas, landing volume, pipeline, job and dashboard
 #   databricks bundle run daily_orchestration_job   -> runs pipeline + quality gate
 # See README.md for the step-by-step run instructions.
 
@@ -10,11 +10,16 @@ bundle:
 include:
   - resources/jobs/*.yml
   - resources/pipelines/*.yml
+  - resources/dashboards/*.yml
 
 variables:
   catalog:
     description: Unity Catalog catalog that holds the bronze, silver and gold schemas (Free Edition default is "workspace")
     default: workspace
+  warehouse_id:
+    description: SQL warehouse that runs the dashboard queries (Free Edition creates one called "Serverless Starter Warehouse")
+    lookup:
+      warehouse: Serverless Starter Warehouse
 
 targets:
   dev:

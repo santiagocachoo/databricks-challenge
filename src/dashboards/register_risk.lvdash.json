@@ -1,0 +1,4549 @@
+{
+  "datasets": [
+    {
+      "name": "kpis",
+      "displayName": "Headline numbers",
+      "queryLines": [
+        "SELECT\n",
+        "  (SELECT sum(clean_receipts) FROM workspace.gold.mv_data_quality_summary)                          AS receipts,\n",
+        "  (SELECT count(DISTINCT location_id) FROM workspace.gold.mv_store_risk_score)                     AS restaurants,\n",
+        "  (SELECT max(days_loaded) FROM workspace.gold.mv_dollars_at_risk)                                  AS days,\n",
+        "  (SELECT sum(gross_sales) FROM workspace.gold.mv_dollars_at_risk)                                  AS gross_sales,\n",
+        "  (SELECT sum(void_amount) FROM workspace.gold.mv_dollars_at_risk)                                  AS void_amount,\n",
+        "  (SELECT sum(discount_amount) FROM workspace.gold.mv_dollars_at_risk)                              AS discount_amount,\n",
+        "  (SELECT sum(comp_amount) FROM workspace.gold.mv_dollars_at_risk)                                  AS comp_amount,\n",
+        "  (SELECT sum(excess_total_amount) FROM workspace.gold.mv_dollars_at_risk)                          AS excess_total,\n",
+        "  (SELECT sum(annualized_excess) FROM workspace.gold.mv_dollars_at_risk)                            AS excess_annualized,\n",
+        "  (SELECT sum(excess_total_amount) FROM (SELECT excess_total_amount FROM workspace.gold.mv_dollars_at_risk ORDER BY excess_rank LIMIT 10))\n",
+        "    / (SELECT sum(excess_total_amount) FROM workspace.gold.mv_dollars_at_risk)                      AS top10_share,\n",
+        "  (SELECT count_if(risk_tier = 'review first') FROM workspace.gold.mv_employee_risk_score)          AS review_first,\n",
+        "  (SELECT count(*) FROM workspace.gold.mv_employee_risk_score)                                      AS employees_scored,\n",
+        "  (SELECT sum(clean_receipts - flag_unbalanced) * 100.0 / sum(clean_receipts) FROM workspace.gold.mv_data_quality_summary) AS pct_balanced\n"
+      ]
+    },
+    {
+      "name": "excess_by_store_lever",
+      "displayName": "Excess dollars by restaurant and lever (long)",
+      "queryLines": [
+        "SELECT store_name, excess_rank, lever, amount FROM (\n",
+        "  SELECT store_name, excess_rank, excess_total_amount,\n",
+        "         stack(3, 'Discounts', excess_discount_amount, 'Comped receipts', excess_comp_amount, 'Voids', excess_void_amount) AS (lever, amount)\n",
+        "  FROM workspace.gold.mv_dollars_at_risk)\n",
+        "WHERE excess_rank <= 15\n"
+      ]
+    },
+    {
+      "name": "excess_by_lever",
+      "displayName": "Excess dollars by lever (chain)",
+      "queryLines": [
+        "SELECT lever, amount, annualized FROM (\n",
+        "  SELECT stack(3,\n",
+        "    'Discounts', sum(excess_discount_amount), sum(excess_discount_amount) * 365 / max(days_loaded),\n",
+        "    'Comped receipts', sum(excess_comp_amount), sum(excess_comp_amount) * 365 / max(days_loaded),\n",
+        "    'Voids', sum(excess_void_amount), sum(excess_void_amount) * 365 / max(days_loaded)) AS (lever, amount, annualized)\n",
+        "  FROM workspace.gold.mv_dollars_at_risk)\n"
+      ]
+    },
+    {
+      "name": "daily_chain",
+      "displayName": "Chain void and discount rate per day",
+      "queryLines": [
+        "SELECT dt, weekday,\n",
+        "       sum(void_amount) / sum(gross_sales)      AS void_rate,\n",
+        "       sum(discount_amount) / sum(gross_sales)  AS discount_rate,\n",
+        "       sum(gross_sales)                         AS gross_sales\n",
+        "FROM workspace.gold.mv_daily_store_kpis GROUP BY dt, weekday\n"
+      ]
+    },
+    {
+      "name": "stores",
+      "displayName": "Restaurant ranking",
+      "queryLines": [
+        "SELECT d.excess_rank, d.store_name, s.risk_score, s.risk_rank,\n",
+        "       d.excess_total_amount, d.annualized_excess, d.excess_per_1k_sales,\n",
+        "       d.excess_void_amount, d.excess_discount_amount, d.excess_comp_amount,\n",
+        "       d.gross_sales, d.void_rate, d.discount_rate, s.walkout_rate, d.comp_rate,\n",
+        "       s.void_vs_chain, s.discount_vs_chain, s.walkout_vs_chain, s.comp_vs_chain,\n",
+        "       d.n_review_first, d.n_watch, p.void_pattern\n",
+        "FROM workspace.gold.mv_dollars_at_risk d\n",
+        "JOIN workspace.gold.mv_store_risk_score s USING (location_id)\n",
+        "LEFT JOIN workspace.gold.mv_store_void_profile p USING (location_id)\n",
+        "ORDER BY d.excess_rank\n"
+      ]
+    },
+    {
+      "name": "store_review_first",
+      "displayName": "Top 15 restaurants by review-first employees",
+      "queryLines": [
+        "SELECT store_name, n_review_first, n_watch\n",
+        "FROM workspace.gold.mv_dollars_at_risk\n",
+        "ORDER BY n_review_first DESC, n_watch DESC, store_name\n",
+        "LIMIT 15\n"
+      ]
+    },
+    {
+      "name": "cases",
+      "displayName": "Review cases",
+      "queryLines": [
+        "SELECT case_id, main_store_name AS store_name, risk_tier, risk_score, n_top10_signals, why_flagged,\n",
+        "       excess_total_amount, excess_void_amount, excess_discount_amount,\n",
+        "       void_vs_median, discount_vs_median, walkout_rate, comp_vs_median, tip_over_bill_vs_median,\n",
+        "       void_rate, discount_rate, gross_sales, n_receipts, n_walkout_receipts, n_comped_receipts,\n",
+        "       CASE WHEN is_deleted_in_hr THEN 'Left the company' ELSE 'Still employed' END AS hr_status\n",
+        "FROM workspace.gold.mv_review_cases\n",
+        "ORDER BY case_id\n"
+      ]
+    },
+    {
+      "name": "case_receipts",
+      "displayName": "Evidence receipts per case",
+      "queryLines": [
+        "SELECT r.case_id, c.main_store_name AS case_store, r.risk_tier, r.evidence, r.evidence_rank, r.dt, r.store_name, r.check_id,\n",
+        "       r.opened_at, r.amount, r.detail, r.approval, r.receipt_gross_sales, r.receipt_amount_paid, r.receipt_cash_paid\n",
+        "FROM workspace.gold.mv_review_case_receipts r JOIN workspace.gold.mv_review_cases c USING (case_id)\n",
+        "ORDER BY r.case_id, r.evidence, r.evidence_rank\n"
+      ]
+    },
+    {
+      "name": "tier_compare",
+      "displayName": "Review first vs everyone else (long)",
+      "queryLines": [
+        "SELECT grp, signal, rate FROM (\n",
+        "  SELECT CASE WHEN risk_tier = 'review first' THEN 'Review first' ELSE 'Everyone else' END AS grp,\n",
+        "         avg(void_rate) AS v, avg(discount_rate) AS d, avg(walkout_rate) AS w, avg(comp_rate) AS c\n",
+        "  FROM workspace.gold.mv_employee_risk_score GROUP BY 1)\n",
+        "LATERAL VIEW stack(4, 'Void % of sales', v, 'Discount % of sales', d, 'Walkouts % of receipts', w, 'Comped % of receipts', c) t AS signal, rate\n"
+      ]
+    },
+    {
+      "name": "void_profile",
+      "displayName": "Void profile per restaurant",
+      "queryLines": [
+        "SELECT *,\n",
+        "       round(100 * void_rate, 2)                   AS void_rate_pct,\n",
+        "       round(100 * top3_employee_share, 1)         AS top3_share_pct,\n",
+        "       round(100 * top_approver_share, 1)          AS top_approver_pct,\n",
+        "       round(100 * pct_self_approved, 1)           AS self_approved_pct,\n",
+        "       round(100 * cash_share_void_receipts, 1)    AS cash_void_pct,\n",
+        "       round(100 * cash_share_other_receipts, 1)   AS cash_other_pct,\n",
+        "       CASE WHEN top_void_reason LIKE '86%' THEN 'Out of stock (86)' ELSE CASE top_void_reason\n",
+        "         WHEN 'CUST CHANG' THEN 'Customer changed order'\n",
+        "         WHEN 'NOT RECVD' THEN 'Not received' WHEN 'SERV ERR' THEN 'Server error' WHEN 'WRONG ITEM' THEN 'Wrong item'\n",
+        "         WHEN 'TOO MANY' THEN 'Rang too many' WHEN 'WRONG CHK' THEN 'Wrong check' WHEN 'OTHER' THEN 'Other'\n",
+        "         ELSE initcap(top_void_reason) END END      AS top_void_reason_label\n",
+        "FROM workspace.gold.mv_store_void_profile\n"
+      ]
+    },
+    {
+      "name": "void_reasons",
+      "displayName": "Void reasons per restaurant vs chain (long)",
+      "queryLines": [
+        "SELECT store_name,\n",
+        "       CASE WHEN void_reason LIKE '86%' THEN 'Out of stock (86)' ELSE CASE void_reason\n",
+        "         WHEN 'CUST CHANG' THEN 'Customer changed order'\n",
+        "         WHEN 'NOT RECVD' THEN 'Not received' WHEN 'SERV ERR' THEN 'Server error' WHEN 'WRONG ITEM' THEN 'Wrong item'\n",
+        "         WHEN 'TOO MANY' THEN 'Rang too many' WHEN 'WRONG CHK' THEN 'Wrong check' WHEN 'OTHER' THEN 'Other'\n",
+        "         ELSE initcap(void_reason) END END AS void_reason,\n",
+        "       share_type, share\n",
+        "FROM workspace.gold.mv_store_void_reasons\n",
+        "LATERAL VIEW stack(2, 'This restaurant', store_share, 'Chain', chain_share) t AS share_type, share\n"
+      ]
+    },
+    {
+      "name": "store_monthly",
+      "displayName": "Monthly void rate: restaurant vs rest of chain",
+      "queryLines": [
+        "WITH m AS (SELECT date_trunc('MONTH', dt) AS month, store_name, sum(void_amount) AS v, sum(gross_sales) AS g\n",
+        "           FROM workspace.gold.mv_daily_store_kpis GROUP BY 1, 2),\n",
+        "t AS (SELECT month, sum(v) AS v, sum(g) AS g FROM m GROUP BY 1)\n",
+        "SELECT m.store_name, m.month, 'This restaurant' AS series, m.v / m.g AS void_rate FROM m\n",
+        "UNION ALL\n",
+        "SELECT m.store_name, m.month, 'Rest of chain' AS series, (t.v - m.v) / (t.g - m.g) AS void_rate FROM m JOIN t USING (month)\n"
+      ]
+    },
+    {
+      "name": "sanity_tier",
+      "displayName": "Sanity check: share who left by risk tier",
+      "queryLines": [
+        "SELECT initcap(cohort) AS cohort, sort_order, n_employees, n_left, pct_left / 100 AS pct_left, lift, pct_left_all / 100 AS pct_left_all\n",
+        "FROM workspace.gold.mv_score_sanity_check WHERE check_name = 'Risk tier'\n"
+      ]
+    },
+    {
+      "name": "sanity_signal",
+      "displayName": "Sanity check: lift by signal (top 10% vs rest)",
+      "queryLines": [
+        "SELECT initcap(replace(check_name, 'Top 10% on ', '')) AS signal,\n",
+        "       CASE WHEN lift >= 1.3 THEN 'Carries the signal' ELSE 'No clear difference' END AS reading, n_employees, pct_left / 100 AS pct_left, pct_left_rest / 100 AS pct_left_rest, lift\n",
+        "FROM workspace.gold.mv_score_sanity_check\n",
+        "WHERE check_name LIKE 'Top 10% on %' AND check_name <> 'Top 10% on voids and walkouts' AND cohort = 'Yes'\n"
+      ]
+    },
+    {
+      "name": "quality",
+      "displayName": "Data quality per day",
+      "queryLines": [
+        "SELECT dt, raw_receipts, copies_removed, clean_receipts, unreconciled_receipts, pct_balanced, pct_flagged\n",
+        "FROM workspace.gold.mv_data_quality_summary\n"
+      ]
+    },
+    {
+      "name": "quality_kpis",
+      "displayName": "Data quality headline",
+      "queryLines": [
+        "SELECT sum(raw_receipts) AS raw_receipts, sum(copies_removed) AS copies_removed, sum(clean_receipts) AS clean_receipts,\n",
+        "       sum(unreconciled_receipts) AS unreconciled,\n",
+        "       sum(clean_receipts - flag_unbalanced) * 100.0 / sum(clean_receipts) AS pct_balanced,\n",
+        "       sum(receipts_with_any_flag) * 100.0 / sum(clean_receipts) AS pct_flagged,\n",
+        "       (SELECT concat(CAST(count_if(passed) AS STRING), ' / ', CAST(count(*) AS STRING)) FROM workspace.gold.quality_gate_results\n",
+        "         WHERE run_at = (SELECT max(run_at) FROM workspace.gold.quality_gate_results)) AS gate_last_run\n",
+        "FROM workspace.gold.mv_data_quality_summary\n"
+      ]
+    },
+    {
+      "name": "pairs_summary",
+      "displayName": "Approval pairs: top manager's share of each employee's approvals, by tier",
+      "queryLines": [
+        "WITH top AS (\n",
+        "  SELECT employee_id, employee_tier, max(share_of_employee_approvals) AS top_share, max(CAST(is_dominant_pair AS INT)) AS has_dominant\n",
+        "  FROM workspace.gold.mv_approval_pairs WHERE employee_tier <> 'not scored' GROUP BY employee_id, employee_tier)\n",
+        "SELECT initcap(employee_tier) AS employee_tier, count(*) AS employees, percentile(top_share, 0.5) AS median_share, sum(has_dominant) AS dominant_pairs\n",
+        "FROM top GROUP BY employee_tier\n"
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "name": "overview",
+      "displayName": "1 \u00b7 Overview",
+      "layout": [
+        {
+          "widget": {
+            "name": "text_001",
+            "multilineTextboxSpec": {
+              "lines": [
+                "## Where is money leaking at the register?\n",
+                "\n",
+                "RMH Applebee's \u00b7 **127 restaurants \u00b7 Apr 28 \u2013 Aug 20, 2026 (115 days) \u00b7 2.1 million receipts**. Voids, discounts, comps and walkouts all have an honest use and a theft version. This dashboard does not accuse anyone: it ranks **where** and **who** a manager should review first, and shows the receipts behind every flag.\n"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 6,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_002",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "kpis",
+                  "fields": [
+                    {
+                      "name": "excess_total",
+                      "expression": "`excess_total`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "excess_total",
+                  "displayName": "$ above the chain median",
+                  "format": {
+                    "type": "number-currency",
+                    "currencyCode": "USD",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "$ above the chain median",
+                "showDescription": true,
+                "description": "Voids, discounts, comps \u00b7 115 days"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 3,
+            "width": 1,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_003",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "kpis",
+                  "fields": [
+                    {
+                      "name": "excess_annualized",
+                      "expression": "`excess_annualized`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "excess_annualized",
+                  "displayName": "Same gap, per year",
+                  "format": {
+                    "type": "number-currency",
+                    "currencyCode": "USD",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Same gap, per year",
+                "showDescription": true,
+                "description": "Scaled to 365 days"
+              }
+            }
+          },
+          "position": {
+            "x": 1,
+            "y": 3,
+            "width": 1,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_004",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "kpis",
+                  "fields": [
+                    {
+                      "name": "top10_share",
+                      "expression": "`top10_share`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "top10_share",
+                  "displayName": "In just 10 restaurants",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "In just 10 restaurants",
+                "showDescription": true,
+                "description": "Share of the gap, 10 of 127"
+              }
+            }
+          },
+          "position": {
+            "x": 2,
+            "y": 3,
+            "width": 1,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_005",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "kpis",
+                  "fields": [
+                    {
+                      "name": "review_first",
+                      "expression": "`review_first`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "review_first",
+                  "displayName": "Employees to review first",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "none",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 0
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Employees to review first",
+                "showDescription": true,
+                "description": "Out of 2,516 compared"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 3,
+            "width": 1,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_006",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "kpis",
+                  "fields": [
+                    {
+                      "name": "receipts",
+                      "expression": "`receipts`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "receipts",
+                  "displayName": "Receipts analysed",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Receipts analysed",
+                "showDescription": true,
+                "description": "115 days, 127 restaurants"
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 3,
+            "width": 1,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_007",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "kpis",
+                  "fields": [
+                    {
+                      "name": "pct_balanced",
+                      "expression": "`pct_balanced`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "pct_balanced",
+                  "displayName": "Balance to the cent (%)",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "none",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 3
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Balance to the cent (%)",
+                "showDescription": true,
+                "description": "Data we can trust"
+              }
+            }
+          },
+          "position": {
+            "x": 5,
+            "y": 3,
+            "width": 1,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "bar_008",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "excess_by_store_lever",
+                  "fields": [
+                    {
+                      "name": "store_name",
+                      "expression": "`store_name`"
+                    },
+                    {
+                      "name": "sum(amount)",
+                      "expression": "SUM(`amount`)"
+                    },
+                    {
+                      "name": "lever",
+                      "expression": "`lever`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "sum(amount)",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Dollars above the chain median",
+                  "format": {
+                    "type": "number-currency",
+                    "currencyCode": "USD",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                },
+                "y": {
+                  "fieldName": "store_name",
+                  "scale": {
+                    "type": "categorical",
+                    "sort": {
+                      "by": "x-reverse"
+                    }
+                  },
+                  "displayName": "Restaurant"
+                },
+                "color": {
+                  "fieldName": "lever",
+                  "scale": {
+                    "type": "categorical",
+                    "mappings": [
+                      {
+                        "value": "Voids",
+                        "color": "#2A78D6"
+                      },
+                      {
+                        "value": "Discounts",
+                        "color": "#888780"
+                      },
+                      {
+                        "value": "Comped receipts",
+                        "color": "#BDBBB3"
+                      }
+                    ]
+                  },
+                  "displayName": "Lever"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "The 15 restaurants with the most dollars above the chain median",
+                "showDescription": true,
+                "description": "Stacked by lever. A restaurant at the median rate adds $0. Start reviews at the top."
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 6,
+            "width": 4,
+            "height": 9
+          }
+        },
+        {
+          "widget": {
+            "name": "bar_009",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "excess_by_lever",
+                  "fields": [
+                    {
+                      "name": "lever",
+                      "expression": "`lever`"
+                    },
+                    {
+                      "name": "sum(amount)",
+                      "expression": "SUM(`amount`)"
+                    },
+                    {
+                      "name": "lever",
+                      "expression": "`lever`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "sum(amount)",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Dollars above the median",
+                  "format": {
+                    "type": "number-currency",
+                    "currencyCode": "USD",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                },
+                "y": {
+                  "fieldName": "lever",
+                  "scale": {
+                    "type": "categorical",
+                    "sort": {
+                      "by": "x-reverse"
+                    }
+                  },
+                  "displayName": "Lever"
+                },
+                "color": {
+                  "fieldName": "lever",
+                  "scale": {
+                    "type": "categorical",
+                    "mappings": [
+                      {
+                        "value": "Voids",
+                        "color": "#2A78D6"
+                      },
+                      {
+                        "value": "Discounts",
+                        "color": "#888780"
+                      },
+                      {
+                        "value": "Comped receipts",
+                        "color": "#BDBBB3"
+                      }
+                    ]
+                  },
+                  "displayName": "Lever"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Where the gap comes from",
+                "showDescription": true,
+                "description": "Discounts are the biggest lever: more than half of the gap"
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 6,
+            "width": 2,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "text_010",
+            "multilineTextboxSpec": {
+              "lines": [
+                "### How to read \"dollars above the median\"\n",
+                "\n",
+                "Take a restaurant's void rate (voids \u00f7 sales), subtract the rate of the median restaurant, and multiply by its sales. Same for discounts and comped receipts. It is **the size of the gap worth reviewing, not proven theft**: promotions, service recovery and honest mistakes are inside it too.\n"
+              ]
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 11,
+            "width": 2,
+            "height": 4
+          }
+        },
+        {
+          "widget": {
+            "name": "line_011",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "daily_chain",
+                  "fields": [
+                    {
+                      "name": "dt",
+                      "expression": "`dt`"
+                    },
+                    {
+                      "name": "void_rate",
+                      "expression": "`void_rate`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "encodings": {
+                "x": {
+                  "fieldName": "dt",
+                  "scale": {
+                    "type": "temporal"
+                  },
+                  "displayName": "Business day"
+                },
+                "y": {
+                  "fieldName": "void_rate",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Void rate",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                },
+                "color": {
+                  "value": "#2A78D6"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Every day the chain voids about the same share of sales: the risk is not about when",
+                "showDescription": true,
+                "description": "Chain void $ \u00f7 gross sales per business day"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 15,
+            "width": 3,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "line_012",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "daily_chain",
+                  "fields": [
+                    {
+                      "name": "dt",
+                      "expression": "`dt`"
+                    },
+                    {
+                      "name": "discount_rate",
+                      "expression": "`discount_rate`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "encodings": {
+                "x": {
+                  "fieldName": "dt",
+                  "scale": {
+                    "type": "temporal"
+                  },
+                  "displayName": "Business day"
+                },
+                "y": {
+                  "fieldName": "discount_rate",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Discount rate",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                },
+                "color": {
+                  "value": "#2A78D6"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Discount rate per day (July spikes = promotions)",
+                "showDescription": true,
+                "description": "Chain discount $ \u00f7 gross sales per business day"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 15,
+            "width": 3,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "text_013",
+            "multilineTextboxSpec": {
+              "lines": [
+                "### Where to go next\n",
+                "\n",
+                "**2 \u00b7 Restaurants**: which restaurant to start with \u00b7 **3 \u00b7 Review cases**: who to review and the receipts behind each case \u00b7 **4 \u00b7 Deep dive**: what kind of problem a restaurant has (opens on Munster) \u00b7 **5 \u00b7 Can we trust it?**: how we checked the score and the data. Every number on these pages comes from the gold tables of our Databricks pipeline and refreshes with every run.\n"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 21,
+            "width": 6,
+            "height": 2
+          }
+        }
+      ],
+      "pageType": "PAGE_TYPE_CANVAS"
+    },
+    {
+      "name": "restaurants",
+      "displayName": "2 \u00b7 Restaurants",
+      "layout": [
+        {
+          "widget": {
+            "name": "text_014",
+            "multilineTextboxSpec": {
+              "lines": [
+                "## Which restaurant do we review first?\n",
+                "\n",
+                "All 127 restaurants ranked by **dollars above the chain median**. The \u00d7-columns compare each restaurant with the median one (2.0\u00d7 = twice the typical rate). **Pattern** says what kind of void problem it looks like (see page 4).\n"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 6,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "filter_015",
+            "queries": [
+              {
+                "name": "filter_stores_store_name",
+                "query": {
+                  "datasetName": "stores",
+                  "fields": [
+                    {
+                      "name": "store_name",
+                      "expression": "`store_name`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "store_name",
+                    "displayName": "Restaurant",
+                    "queryName": "filter_stores_store_name"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Restaurant"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 3,
+            "width": 2,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "table_016",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "stores",
+                  "fields": [
+                    {
+                      "name": "excess_rank",
+                      "expression": "`excess_rank`"
+                    },
+                    {
+                      "name": "store_name",
+                      "expression": "`store_name`"
+                    },
+                    {
+                      "name": "excess_total_amount",
+                      "expression": "`excess_total_amount`"
+                    },
+                    {
+                      "name": "annualized_excess",
+                      "expression": "`annualized_excess`"
+                    },
+                    {
+                      "name": "excess_per_1k_sales",
+                      "expression": "`excess_per_1k_sales`"
+                    },
+                    {
+                      "name": "risk_score",
+                      "expression": "`risk_score`"
+                    },
+                    {
+                      "name": "void_vs_chain",
+                      "expression": "`void_vs_chain`"
+                    },
+                    {
+                      "name": "discount_vs_chain",
+                      "expression": "`discount_vs_chain`"
+                    },
+                    {
+                      "name": "walkout_vs_chain",
+                      "expression": "`walkout_vs_chain`"
+                    },
+                    {
+                      "name": "comp_vs_chain",
+                      "expression": "`comp_vs_chain`"
+                    },
+                    {
+                      "name": "n_review_first",
+                      "expression": "`n_review_first`"
+                    },
+                    {
+                      "name": "n_watch",
+                      "expression": "`n_watch`"
+                    },
+                    {
+                      "name": "void_pattern",
+                      "expression": "`void_pattern`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 1,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "excess_rank",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "integer",
+                    "displayAs": "number",
+                    "visible": true,
+                    "order": 100000,
+                    "title": "#",
+                    "allowSearch": false,
+                    "alignContent": "right",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "excess_rank",
+                    "numberFormat": "0"
+                  },
+                  {
+                    "fieldName": "store_name",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "string",
+                    "displayAs": "string",
+                    "visible": true,
+                    "order": 100001,
+                    "title": "Restaurant",
+                    "allowSearch": true,
+                    "alignContent": "left",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "store_name"
+                  },
+                  {
+                    "fieldName": "excess_total_amount",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "float",
+                    "displayAs": "number",
+                    "visible": true,
+                    "order": 100002,
+                    "title": "$ above median (115 d)",
+                    "allowSearch": false,
+                    "alignContent": "right",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "excess_total_amount",
+                    "numberFormat": "$0,0"
+                  },
+                  {
+                    "fieldName": "annualized_excess",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "float",
+                    "displayAs": "number",
+                    "visible": true,
+                    "order": 100003,
+                    "title": "$ per year",
+                    "allowSearch": false,
+                    "alignContent": "right",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "annualized_excess",
+                    "numberFormat": "$0,0"
+                  },
+                  {
+                    "fieldName": "excess_per_1k_sales",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "float",
+                    "displayAs": "number",
+                    "visible": true,
+                    "order": 100004,
+                    "title": "$ per $1K sales",
+                    "allowSearch": false,
+                    "alignContent": "right",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "excess_per_1k_sales",
+                    "numberFormat": "$0.00"
+                  },
+                  {
+                    "fieldName": "risk_score",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "float",
+                    "displayAs": "number",
+                    "visible": true,
+                    "order": 100005,
+                    "title": "Risk score (0\u2013100)",
+                    "allowSearch": false,
+                    "alignContent": "right",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "risk_score",
+                    "numberFormat": "0.0"
+                  },
+                  {
+                    "fieldName": "void_vs_chain",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "float",
+                    "displayAs": "number",
+                    "visible": true,
+                    "order": 100006,
+                    "title": "Voids \u00d7",
+                    "allowSearch": false,
+                    "alignContent": "right",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "void_vs_chain",
+                    "numberFormat": "0.00"
+                  },
+                  {
+                    "fieldName": "discount_vs_chain",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "float",
+                    "displayAs": "number",
+                    "visible": true,
+                    "order": 100007,
+                    "title": "Discounts \u00d7",
+                    "allowSearch": false,
+                    "alignContent": "right",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "discount_vs_chain",
+                    "numberFormat": "0.00"
+                  },
+                  {
+                    "fieldName": "walkout_vs_chain",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "float",
+                    "displayAs": "number",
+                    "visible": true,
+                    "order": 100008,
+                    "title": "Walkouts \u00d7",
+                    "allowSearch": false,
+                    "alignContent": "right",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "walkout_vs_chain",
+                    "numberFormat": "0.00"
+                  },
+                  {
+                    "fieldName": "comp_vs_chain",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "float",
+                    "displayAs": "number",
+                    "visible": true,
+                    "order": 100009,
+                    "title": "Comps \u00d7",
+                    "allowSearch": false,
+                    "alignContent": "right",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "comp_vs_chain",
+                    "numberFormat": "0.00"
+                  },
+                  {
+                    "fieldName": "n_review_first",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "integer",
+                    "displayAs": "number",
+                    "visible": true,
+                    "order": 100010,
+                    "title": "Review-first staff",
+                    "allowSearch": false,
+                    "alignContent": "right",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "n_review_first",
+                    "numberFormat": "0"
+                  },
+                  {
+                    "fieldName": "n_watch",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "integer",
+                    "displayAs": "number",
+                    "visible": true,
+                    "order": 100011,
+                    "title": "Watch staff",
+                    "allowSearch": false,
+                    "alignContent": "right",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "n_watch",
+                    "numberFormat": "0"
+                  },
+                  {
+                    "fieldName": "void_pattern",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "string",
+                    "displayAs": "string",
+                    "visible": true,
+                    "order": 100012,
+                    "title": "Pattern",
+                    "allowSearch": true,
+                    "alignContent": "left",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "void_pattern"
+                  }
+                ]
+              },
+              "invisibleColumns": [],
+              "allowHTMLByDefault": false,
+              "itemsPerPage": 25,
+              "paginationSize": "default",
+              "condensed": true,
+              "withRowNumber": false,
+              "frame": {
+                "showTitle": true,
+                "title": "Restaurant ranking",
+                "showDescription": true,
+                "description": "Sort any column. Risk score = average percentile on 5 signals (void, discount, walkout, comp, card tips over the bill)."
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 5,
+            "width": 6,
+            "height": 11
+          }
+        },
+        {
+          "widget": {
+            "name": "scatter_017",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "stores",
+                  "fields": [
+                    {
+                      "name": "void_vs_chain",
+                      "expression": "`void_vs_chain`"
+                    },
+                    {
+                      "name": "discount_vs_chain",
+                      "expression": "`discount_vs_chain`"
+                    },
+                    {
+                      "name": "store_name",
+                      "expression": "`store_name`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "scatter",
+              "encodings": {
+                "x": {
+                  "fieldName": "void_vs_chain",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Voids \u00d7 chain median",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "none",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                },
+                "y": {
+                  "fieldName": "discount_vs_chain",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Discounts \u00d7 chain median",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "none",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                },
+                "color": {
+                  "value": "#2A78D6"
+                },
+                "tooltip": {
+                  "fieldName": "store_name",
+                  "displayName": "store_name"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Two kinds of risky restaurant",
+                "showDescription": true,
+                "description": "Far right = extreme on voids (Munster, 2.9\u00d7). Top = heavy on discounts (Ireland Road). Top-right = high on both."
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 16,
+            "width": 3,
+            "height": 8
+          }
+        },
+        {
+          "widget": {
+            "name": "bar_018",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "store_review_first",
+                  "fields": [
+                    {
+                      "name": "store_name",
+                      "expression": "`store_name`"
+                    },
+                    {
+                      "name": "sum(n_review_first)",
+                      "expression": "SUM(`n_review_first`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "sum(n_review_first)",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Review-first employees",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "none",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 0
+                    }
+                  }
+                },
+                "y": {
+                  "fieldName": "store_name",
+                  "scale": {
+                    "type": "categorical",
+                    "sort": {
+                      "by": "x-reverse"
+                    }
+                  },
+                  "displayName": "Restaurant"
+                },
+                "color": {
+                  "value": "#2A78D6"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "The 15 restaurants with the most review-first employees",
+                "showDescription": true,
+                "description": "Employees counted at the restaurant where they rang most of their sales"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 16,
+            "width": 3,
+            "height": 8
+          }
+        }
+      ],
+      "pageType": "PAGE_TYPE_CANVAS"
+    },
+    {
+      "name": "cases",
+      "displayName": "3 \u00b7 Review cases",
+      "layout": [
+        {
+          "widget": {
+            "name": "text_019",
+            "multilineTextboxSpec": {
+              "lines": [
+                "## Who do we review, and why?\n",
+                "\n",
+                "**106 employees are 'review first'**: in the top 10% on 3 or more of 5 signals at once (by chance we'd expect ~22). 181 more are on 'watch' (2 signals). Each case has an **anonymous ID**, the reason in plain words and the receipts to open first. A case is a reason to look, **never a verdict**.\n"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 6,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "filter_020",
+            "queries": [
+              {
+                "name": "filter_cases_risk_tier",
+                "query": {
+                  "datasetName": "cases",
+                  "fields": [
+                    {
+                      "name": "risk_tier",
+                      "expression": "`risk_tier`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "filter_case_receipts_risk_tier",
+                "query": {
+                  "datasetName": "case_receipts",
+                  "fields": [
+                    {
+                      "name": "risk_tier",
+                      "expression": "`risk_tier`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-single-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "risk_tier",
+                    "displayName": "Tier",
+                    "queryName": "filter_cases_risk_tier"
+                  },
+                  {
+                    "fieldName": "risk_tier",
+                    "displayName": "Tier",
+                    "queryName": "filter_case_receipts_risk_tier"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Tier"
+              },
+              "selection": {
+                "defaultSelection": {
+                  "values": {
+                    "dataType": "STRING",
+                    "values": [
+                      {
+                        "value": "review first"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 3,
+            "width": 2,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "filter_021",
+            "queries": [
+              {
+                "name": "filter_cases_store_name",
+                "query": {
+                  "datasetName": "cases",
+                  "fields": [
+                    {
+                      "name": "store_name",
+                      "expression": "`store_name`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "store_name",
+                    "displayName": "Restaurant",
+                    "queryName": "filter_cases_store_name"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Restaurant"
+              }
+            }
+          },
+          "position": {
+            "x": 2,
+            "y": 3,
+            "width": 2,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "filter_022",
+            "queries": [
+              {
+                "name": "filter_case_receipts_case_id",
+                "query": {
+                  "datasetName": "case_receipts",
+                  "fields": [
+                    {
+                      "name": "case_id",
+                      "expression": "`case_id`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-single-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "case_id",
+                    "displayName": "Case (pick one to see its receipts)",
+                    "queryName": "filter_case_receipts_case_id"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Case (pick one to see its receipts)"
+              },
+              "selection": {
+                "defaultSelection": {
+                  "values": {
+                    "dataType": "STRING",
+                    "values": [
+                      {
+                        "value": "C-001"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 3,
+            "width": 2,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_023",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "cases",
+                  "fields": [
+                    {
+                      "name": "count(case_id)",
+                      "expression": "COUNT(`case_id`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "count(case_id)",
+                  "displayName": "Cases",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "none",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 0
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Cases",
+                "showDescription": true,
+                "description": "Matching the filters"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 5,
+            "width": 1,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_024",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "cases",
+                  "fields": [
+                    {
+                      "name": "sum(excess_total_amount)",
+                      "expression": "SUM(`excess_total_amount`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "sum(excess_total_amount)",
+                  "displayName": "$ above the median",
+                  "format": {
+                    "type": "number-currency",
+                    "currencyCode": "USD",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "$ above the median",
+                "showDescription": true,
+                "description": "Voids + discounts, these cases"
+              }
+            }
+          },
+          "position": {
+            "x": 1,
+            "y": 5,
+            "width": 1,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_025",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "cases",
+                  "fields": [
+                    {
+                      "name": "avg(risk_score)",
+                      "expression": "AVG(`risk_score`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "avg(risk_score)",
+                  "displayName": "Average risk score",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "none",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Average risk score",
+                "showDescription": true,
+                "description": "50 = typical employee"
+              }
+            }
+          },
+          "position": {
+            "x": 2,
+            "y": 5,
+            "width": 1,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "bar_026",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "tier_compare",
+                  "fields": [
+                    {
+                      "name": "signal",
+                      "expression": "`signal`"
+                    },
+                    {
+                      "name": "sum(rate)",
+                      "expression": "SUM(`rate`)"
+                    },
+                    {
+                      "name": "grp",
+                      "expression": "`grp`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "signal",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Signal"
+                },
+                "y": {
+                  "fieldName": "sum(rate)",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Average rate",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                },
+                "color": {
+                  "fieldName": "grp",
+                  "scale": {
+                    "type": "categorical",
+                    "mappings": [
+                      {
+                        "value": "Review first",
+                        "color": "#2A78D6"
+                      },
+                      {
+                        "value": "Everyone else",
+                        "color": "#BDBBB3"
+                      }
+                    ]
+                  },
+                  "displayName": "Group"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Review-first employees vs everyone else",
+                "showDescription": true,
+                "description": "Average rates. Walkouts are 7.6\u00d7 the rest; voids 2.6\u00d7; discounts 2.5\u00d7. Yet they ring only 2.9% of chain sales."
+              },
+              "mark": {
+                "layout": "group"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 5,
+            "width": 3,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "text_027",
+            "multilineTextboxSpec": {
+              "lines": [
+                "### How a case is built\n",
+                "\n",
+                "Each employee gets a rate for 5 signals (voids and discounts \u00f7 sales; walkouts, comps \u00f7 receipts; card tips larger than the bill \u00f7 card payments). Rates, not totals, so busy servers don't look risky for being busy. Only employees with $5K+ in sales and 50+ card payments are compared (2,516).\n"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 8,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "table_028",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "cases",
+                  "fields": [
+                    {
+                      "name": "case_id",
+                      "expression": "`case_id`"
+                    },
+                    {
+                      "name": "store_name",
+                      "expression": "`store_name`"
+                    },
+                    {
+                      "name": "risk_tier",
+                      "expression": "`risk_tier`"
+                    },
+                    {
+                      "name": "risk_score",
+                      "expression": "`risk_score`"
+                    },
+                    {
+                      "name": "why_flagged",
+                      "expression": "`why_flagged`"
+                    },
+                    {
+                      "name": "excess_total_amount",
+                      "expression": "`excess_total_amount`"
+                    },
+                    {
+                      "name": "void_vs_median",
+                      "expression": "`void_vs_median`"
+                    },
+                    {
+                      "name": "discount_vs_median",
+                      "expression": "`discount_vs_median`"
+                    },
+                    {
+                      "name": "n_walkout_receipts",
+                      "expression": "`n_walkout_receipts`"
+                    },
+                    {
+                      "name": "n_comped_receipts",
+                      "expression": "`n_comped_receipts`"
+                    },
+                    {
+                      "name": "gross_sales",
+                      "expression": "`gross_sales`"
+                    },
+                    {
+                      "name": "hr_status",
+                      "expression": "`hr_status`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 1,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "case_id",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "string",
+                    "displayAs": "string",
+                    "visible": true,
+                    "order": 100000,
+                    "title": "Case",
+                    "allowSearch": true,
+                    "alignContent": "left",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "case_id"
+                  },
+                  {
+                    "fieldName": "store_name",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "string",
+                    "displayAs": "string",
+                    "visible": true,
+                    "order": 100001,
+                    "title": "Main restaurant",
+                    "allowSearch": true,
+                    "alignContent": "left",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "store_name"
+                  },
+                  {
+                    "fieldName": "risk_tier",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "string",
+                    "displayAs": "string",
+                    "visible": true,
+                    "order": 100002,
+                    "title": "Tier",
+                    "allowSearch": true,
+                    "alignContent": "left",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "risk_tier"
+                  },
+                  {
+                    "fieldName": "risk_score",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "float",
+                    "displayAs": "number",
+                    "visible": true,
+                    "order": 100003,
+                    "title": "Score",
+                    "allowSearch": false,
+                    "alignContent": "right",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "risk_score",
+                    "numberFormat": "0.0"
+                  },
+                  {
+                    "fieldName": "why_flagged",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "string",
+                    "displayAs": "string",
+                    "visible": true,
+                    "order": 100004,
+                    "title": "Why flagged (top-10% signals, strongest first)",
+                    "allowSearch": true,
+                    "alignContent": "left",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "why_flagged"
+                  },
+                  {
+                    "fieldName": "excess_total_amount",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "float",
+                    "displayAs": "number",
+                    "visible": true,
+                    "order": 100005,
+                    "title": "$ above median",
+                    "allowSearch": false,
+                    "alignContent": "right",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "excess_total_amount",
+                    "numberFormat": "$0,0"
+                  },
+                  {
+                    "fieldName": "void_vs_median",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "float",
+                    "displayAs": "number",
+                    "visible": true,
+                    "order": 100006,
+                    "title": "Voids \u00d7",
+                    "allowSearch": false,
+                    "alignContent": "right",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "void_vs_median",
+                    "numberFormat": "0.00"
+                  },
+                  {
+                    "fieldName": "discount_vs_median",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "float",
+                    "displayAs": "number",
+                    "visible": true,
+                    "order": 100007,
+                    "title": "Discounts \u00d7",
+                    "allowSearch": false,
+                    "alignContent": "right",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "discount_vs_median",
+                    "numberFormat": "0.00"
+                  },
+                  {
+                    "fieldName": "n_walkout_receipts",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "integer",
+                    "displayAs": "number",
+                    "visible": true,
+                    "order": 100008,
+                    "title": "Walkouts",
+                    "allowSearch": false,
+                    "alignContent": "right",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "n_walkout_receipts",
+                    "numberFormat": "0"
+                  },
+                  {
+                    "fieldName": "n_comped_receipts",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "integer",
+                    "displayAs": "number",
+                    "visible": true,
+                    "order": 100009,
+                    "title": "Comped receipts",
+                    "allowSearch": false,
+                    "alignContent": "right",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "n_comped_receipts",
+                    "numberFormat": "0"
+                  },
+                  {
+                    "fieldName": "gross_sales",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "float",
+                    "displayAs": "number",
+                    "visible": true,
+                    "order": 100010,
+                    "title": "Sales rung",
+                    "allowSearch": false,
+                    "alignContent": "right",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "gross_sales",
+                    "numberFormat": "$0,0"
+                  },
+                  {
+                    "fieldName": "hr_status",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "string",
+                    "displayAs": "string",
+                    "visible": true,
+                    "order": 100011,
+                    "title": "HR status today",
+                    "allowSearch": true,
+                    "alignContent": "left",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "hr_status"
+                  }
+                ]
+              },
+              "invisibleColumns": [],
+              "allowHTMLByDefault": false,
+              "itemsPerPage": 25,
+              "paginationSize": "default",
+              "condensed": true,
+              "withRowNumber": false,
+              "frame": {
+                "showTitle": true,
+                "title": "Review cases",
+                "showDescription": true,
+                "description": "Anonymous case IDs: no names or employee IDs are shown. Sorted by rank (C-001 = highest)."
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 11,
+            "width": 6,
+            "height": 10
+          }
+        },
+        {
+          "widget": {
+            "name": "table_029",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "case_receipts",
+                  "fields": [
+                    {
+                      "name": "case_id",
+                      "expression": "`case_id`"
+                    },
+                    {
+                      "name": "evidence",
+                      "expression": "`evidence`"
+                    },
+                    {
+                      "name": "evidence_rank",
+                      "expression": "`evidence_rank`"
+                    },
+                    {
+                      "name": "dt",
+                      "expression": "`dt`"
+                    },
+                    {
+                      "name": "store_name",
+                      "expression": "`store_name`"
+                    },
+                    {
+                      "name": "check_id",
+                      "expression": "`check_id`"
+                    },
+                    {
+                      "name": "opened_at",
+                      "expression": "`opened_at`"
+                    },
+                    {
+                      "name": "amount",
+                      "expression": "`amount`"
+                    },
+                    {
+                      "name": "detail",
+                      "expression": "`detail`"
+                    },
+                    {
+                      "name": "approval",
+                      "expression": "`approval`"
+                    },
+                    {
+                      "name": "receipt_amount_paid",
+                      "expression": "`receipt_amount_paid`"
+                    },
+                    {
+                      "name": "receipt_cash_paid",
+                      "expression": "`receipt_cash_paid`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 1,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "case_id",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "string",
+                    "displayAs": "string",
+                    "visible": true,
+                    "order": 100000,
+                    "title": "Case",
+                    "allowSearch": true,
+                    "alignContent": "left",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "case_id"
+                  },
+                  {
+                    "fieldName": "evidence",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "string",
+                    "displayAs": "string",
+                    "visible": true,
+                    "order": 100001,
+                    "title": "Evidence",
+                    "allowSearch": true,
+                    "alignContent": "left",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "evidence"
+                  },
+                  {
+                    "fieldName": "evidence_rank",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "integer",
+                    "displayAs": "number",
+                    "visible": true,
+                    "order": 100002,
+                    "title": "#",
+                    "allowSearch": false,
+                    "alignContent": "right",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "evidence_rank",
+                    "numberFormat": "0"
+                  },
+                  {
+                    "fieldName": "dt",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "date",
+                    "displayAs": "datetime",
+                    "visible": true,
+                    "order": 100003,
+                    "title": "Business day",
+                    "allowSearch": false,
+                    "alignContent": "right",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "dt",
+                    "dateTimeFormat": "YYYY-MM-DD"
+                  },
+                  {
+                    "fieldName": "store_name",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "string",
+                    "displayAs": "string",
+                    "visible": true,
+                    "order": 100004,
+                    "title": "Restaurant",
+                    "allowSearch": true,
+                    "alignContent": "left",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "store_name"
+                  },
+                  {
+                    "fieldName": "check_id",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "integer",
+                    "displayAs": "number",
+                    "visible": true,
+                    "order": 100005,
+                    "title": "Receipt #",
+                    "allowSearch": false,
+                    "alignContent": "right",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "check_id",
+                    "numberFormat": "0"
+                  },
+                  {
+                    "fieldName": "opened_at",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "string",
+                    "displayAs": "string",
+                    "visible": true,
+                    "order": 100006,
+                    "title": "Opened",
+                    "allowSearch": true,
+                    "alignContent": "left",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "opened_at"
+                  },
+                  {
+                    "fieldName": "amount",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "float",
+                    "displayAs": "number",
+                    "visible": true,
+                    "order": 100007,
+                    "title": "Amount",
+                    "allowSearch": false,
+                    "alignContent": "right",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "amount",
+                    "numberFormat": "$0,0.00"
+                  },
+                  {
+                    "fieldName": "detail",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "string",
+                    "displayAs": "string",
+                    "visible": true,
+                    "order": 100008,
+                    "title": "Reason / discount",
+                    "allowSearch": true,
+                    "alignContent": "left",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "detail"
+                  },
+                  {
+                    "fieldName": "approval",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "string",
+                    "displayAs": "string",
+                    "visible": true,
+                    "order": 100009,
+                    "title": "Approved by",
+                    "allowSearch": true,
+                    "alignContent": "left",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "approval"
+                  },
+                  {
+                    "fieldName": "receipt_amount_paid",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "float",
+                    "displayAs": "number",
+                    "visible": true,
+                    "order": 100010,
+                    "title": "Receipt paid",
+                    "allowSearch": false,
+                    "alignContent": "right",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "receipt_amount_paid",
+                    "numberFormat": "$0,0.00"
+                  },
+                  {
+                    "fieldName": "receipt_cash_paid",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "float",
+                    "displayAs": "number",
+                    "visible": true,
+                    "order": 100011,
+                    "title": "Paid in cash",
+                    "allowSearch": false,
+                    "alignContent": "right",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "receipt_cash_paid",
+                    "numberFormat": "$0,0.00"
+                  }
+                ]
+              },
+              "invisibleColumns": [],
+              "allowHTMLByDefault": false,
+              "itemsPerPage": 25,
+              "paginationSize": "default",
+              "condensed": true,
+              "withRowNumber": false,
+              "frame": {
+                "showTitle": true,
+                "title": "Receipts to open first for the selected case",
+                "showDescription": true,
+                "description": "The employee's 3 largest voids, discounts, walkouts and fully comped receipts. Business day + restaurant + receipt # find the original in the POS."
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 21,
+            "width": 6,
+            "height": 9
+          }
+        }
+      ],
+      "pageType": "PAGE_TYPE_CANVAS"
+    },
+    {
+      "name": "deep_dive",
+      "displayName": "4 \u00b7 Deep dive",
+      "layout": [
+        {
+          "widget": {
+            "name": "text_030",
+            "multilineTextboxSpec": {
+              "lines": [
+                "## What kind of problem does this restaurant have?\n",
+                "\n",
+                "Opens on **Munster**, the chain's biggest void outlier (2.9\u00d7 the median, every month). Pick any restaurant. The question is **who** drives the voids: a few people, one approving manager, or the whole staff (a process problem)?\n"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 6,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "filter_031",
+            "queries": [
+              {
+                "name": "filter_void_profile_store_name",
+                "query": {
+                  "datasetName": "void_profile",
+                  "fields": [
+                    {
+                      "name": "store_name",
+                      "expression": "`store_name`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "filter_void_reasons_store_name",
+                "query": {
+                  "datasetName": "void_reasons",
+                  "fields": [
+                    {
+                      "name": "store_name",
+                      "expression": "`store_name`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "filter_store_monthly_store_name",
+                "query": {
+                  "datasetName": "store_monthly",
+                  "fields": [
+                    {
+                      "name": "store_name",
+                      "expression": "`store_name`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-single-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "store_name",
+                    "displayName": "Restaurant",
+                    "queryName": "filter_void_profile_store_name"
+                  },
+                  {
+                    "fieldName": "store_name",
+                    "displayName": "Restaurant",
+                    "queryName": "filter_void_reasons_store_name"
+                  },
+                  {
+                    "fieldName": "store_name",
+                    "displayName": "Restaurant",
+                    "queryName": "filter_store_monthly_store_name"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Restaurant"
+              },
+              "selection": {
+                "defaultSelection": {
+                  "values": {
+                    "dataType": "STRING",
+                    "values": [
+                      {
+                        "value": "Munster"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 3,
+            "width": 2,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "table_032",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "void_profile",
+                  "fields": [
+                    {
+                      "name": "void_pattern",
+                      "expression": "`void_pattern`"
+                    },
+                    {
+                      "name": "top_void_reason_label",
+                      "expression": "`top_void_reason_label`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 1,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "void_pattern",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "string",
+                    "displayAs": "string",
+                    "visible": true,
+                    "order": 100000,
+                    "title": "What the pattern says",
+                    "allowSearch": true,
+                    "alignContent": "left",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "void_pattern"
+                  },
+                  {
+                    "fieldName": "top_void_reason_label",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "string",
+                    "displayAs": "string",
+                    "visible": true,
+                    "order": 100001,
+                    "title": "Top void reason",
+                    "allowSearch": true,
+                    "alignContent": "left",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "top_void_reason_label"
+                  }
+                ]
+              },
+              "invisibleColumns": [],
+              "allowHTMLByDefault": false,
+              "itemsPerPage": 25,
+              "paginationSize": "default",
+              "condensed": true,
+              "withRowNumber": false,
+              "frame": {
+                "showTitle": true,
+                "title": "Reading"
+              }
+            }
+          },
+          "position": {
+            "x": 2,
+            "y": 3,
+            "width": 4,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_033",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "void_profile",
+                  "fields": [
+                    {
+                      "name": "avg(void_rate)",
+                      "expression": "AVG(`void_rate`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "avg(void_rate)",
+                  "displayName": "Void rate",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Void rate",
+                "showDescription": true,
+                "description": "Voided $ \u00f7 sales"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 6,
+            "width": 1,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_034",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "void_profile",
+                  "fields": [
+                    {
+                      "name": "avg(void_vs_chain)",
+                      "expression": "AVG(`void_vs_chain`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "avg(void_vs_chain)",
+                  "displayName": "\u00d7 the median restaurant",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "none",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "\u00d7 the median restaurant",
+                "showDescription": true,
+                "description": "Median = 1.0"
+              }
+            }
+          },
+          "position": {
+            "x": 1,
+            "y": 6,
+            "width": 1,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_035",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "void_profile",
+                  "fields": [
+                    {
+                      "name": "avg(void_lines_per_100_receipts)",
+                      "expression": "AVG(`void_lines_per_100_receipts`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "avg(void_lines_per_100_receipts)",
+                  "displayName": "Voided lines / 100 receipts",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "none",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Voided lines / 100 receipts",
+                "showDescription": true,
+                "description": "Median: 7.6"
+              }
+            }
+          },
+          "position": {
+            "x": 2,
+            "y": 6,
+            "width": 1,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_036",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "void_profile",
+                  "fields": [
+                    {
+                      "name": "avg(top3_employee_share)",
+                      "expression": "AVG(`top3_employee_share`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "avg(top3_employee_share)",
+                  "displayName": "Voided by its top 3 people",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Voided by its top 3 people",
+                "showDescription": true,
+                "description": "Median: 33%"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 6,
+            "width": 1,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_037",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "void_profile",
+                  "fields": [
+                    {
+                      "name": "avg(pct_self_approved)",
+                      "expression": "AVG(`pct_self_approved`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "avg(pct_self_approved)",
+                  "displayName": "Void $ self-approved",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Void $ self-approved",
+                "showDescription": true,
+                "description": "Median: 0%"
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 6,
+            "width": 1,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_038",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "void_profile",
+                  "fields": [
+                    {
+                      "name": "avg(cash_share_void_receipts)",
+                      "expression": "AVG(`cash_share_void_receipts`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "avg(cash_share_void_receipts)",
+                  "displayName": "Cash on void receipts",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Cash on void receipts",
+                "showDescription": true,
+                "description": "vs other receipts: below"
+              }
+            }
+          },
+          "position": {
+            "x": 5,
+            "y": 6,
+            "width": 1,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "line_039",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "store_monthly",
+                  "fields": [
+                    {
+                      "name": "month",
+                      "expression": "`month`"
+                    },
+                    {
+                      "name": "void_rate",
+                      "expression": "`void_rate`"
+                    },
+                    {
+                      "name": "series",
+                      "expression": "`series`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "encodings": {
+                "x": {
+                  "fieldName": "month",
+                  "scale": {
+                    "type": "temporal"
+                  },
+                  "displayName": "Month"
+                },
+                "y": {
+                  "fieldName": "void_rate",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Void rate",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                },
+                "color": {
+                  "fieldName": "series",
+                  "scale": {
+                    "type": "categorical",
+                    "mappings": [
+                      {
+                        "value": "This restaurant",
+                        "color": "#2A78D6"
+                      },
+                      {
+                        "value": "Rest of chain",
+                        "color": "#BDBBB3"
+                      }
+                    ]
+                  },
+                  "displayName": "Series"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Void rate by month: this restaurant vs the rest of the chain"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 9,
+            "width": 3,
+            "height": 7
+          }
+        },
+        {
+          "widget": {
+            "name": "bar_040",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "void_reasons",
+                  "fields": [
+                    {
+                      "name": "void_reason",
+                      "expression": "`void_reason`"
+                    },
+                    {
+                      "name": "sum(share)",
+                      "expression": "SUM(`share`)"
+                    },
+                    {
+                      "name": "share_type",
+                      "expression": "`share_type`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "sum(share)",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Share of void $",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                },
+                "y": {
+                  "fieldName": "void_reason",
+                  "scale": {
+                    "type": "categorical",
+                    "sort": {
+                      "by": "x-reverse"
+                    }
+                  },
+                  "displayName": "Void reason"
+                },
+                "color": {
+                  "fieldName": "share_type",
+                  "scale": {
+                    "type": "categorical",
+                    "mappings": [
+                      {
+                        "value": "This restaurant",
+                        "color": "#2A78D6"
+                      },
+                      {
+                        "value": "Chain",
+                        "color": "#BDBBB3"
+                      }
+                    ]
+                  },
+                  "displayName": "Compared with"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Why it voids: share of void $ by reason, vs the chain"
+              },
+              "mark": {
+                "layout": "group"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 9,
+            "width": 3,
+            "height": 7
+          }
+        },
+        {
+          "widget": {
+            "name": "text_041",
+            "multilineTextboxSpec": {
+              "lines": [
+                "### What we read in Munster\n",
+                "\n",
+                "Munster voids **3.6\u00d7 more lines per receipt** than the median restaurant, every month. But the voids are **spread across 29 people** (its top 3 ring 25%, below the 33% of a typical restaurant), **none are self-approved**, and cash is no higher on void receipts. The extra voids are 'customer changed' and \"86'd item\" (out of stock). **Recommendation: an order-entry and stock process review, not an investigation of one person.** Watch out: this store effect also pushes 8 of its staff into 'review first'.\n"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 16,
+            "width": 6,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "table_042",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "void_profile",
+                  "fields": [
+                    {
+                      "name": "store_name",
+                      "expression": "`store_name`"
+                    },
+                    {
+                      "name": "void_rate_pct",
+                      "expression": "`void_rate_pct`"
+                    },
+                    {
+                      "name": "void_vs_chain",
+                      "expression": "`void_vs_chain`"
+                    },
+                    {
+                      "name": "void_lines_per_100_receipts",
+                      "expression": "`void_lines_per_100_receipts`"
+                    },
+                    {
+                      "name": "top3_share_pct",
+                      "expression": "`top3_share_pct`"
+                    },
+                    {
+                      "name": "top_approver_pct",
+                      "expression": "`top_approver_pct`"
+                    },
+                    {
+                      "name": "self_approved_pct",
+                      "expression": "`self_approved_pct`"
+                    },
+                    {
+                      "name": "cash_void_pct",
+                      "expression": "`cash_void_pct`"
+                    },
+                    {
+                      "name": "cash_other_pct",
+                      "expression": "`cash_other_pct`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 1,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "store_name",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "string",
+                    "displayAs": "string",
+                    "visible": true,
+                    "order": 100000,
+                    "title": "Restaurant",
+                    "allowSearch": true,
+                    "alignContent": "left",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "store_name"
+                  },
+                  {
+                    "fieldName": "void_rate_pct",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "float",
+                    "displayAs": "number",
+                    "visible": true,
+                    "order": 100001,
+                    "title": "Void rate (%)",
+                    "allowSearch": false,
+                    "alignContent": "right",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "void_rate_pct",
+                    "numberFormat": "0.00"
+                  },
+                  {
+                    "fieldName": "void_vs_chain",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "float",
+                    "displayAs": "number",
+                    "visible": true,
+                    "order": 100002,
+                    "title": "\u00d7 median",
+                    "allowSearch": false,
+                    "alignContent": "right",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "void_vs_chain",
+                    "numberFormat": "0.00"
+                  },
+                  {
+                    "fieldName": "void_lines_per_100_receipts",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "float",
+                    "displayAs": "number",
+                    "visible": true,
+                    "order": 100003,
+                    "title": "Lines / 100 receipts",
+                    "allowSearch": false,
+                    "alignContent": "right",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "void_lines_per_100_receipts",
+                    "numberFormat": "0.0"
+                  },
+                  {
+                    "fieldName": "top3_share_pct",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "float",
+                    "displayAs": "number",
+                    "visible": true,
+                    "order": 100004,
+                    "title": "Top 3 people (%)",
+                    "allowSearch": false,
+                    "alignContent": "right",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "top3_share_pct",
+                    "numberFormat": "0.0"
+                  },
+                  {
+                    "fieldName": "top_approver_pct",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "float",
+                    "displayAs": "number",
+                    "visible": true,
+                    "order": 100005,
+                    "title": "Top approver (%)",
+                    "allowSearch": false,
+                    "alignContent": "right",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "top_approver_pct",
+                    "numberFormat": "0.0"
+                  },
+                  {
+                    "fieldName": "self_approved_pct",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "float",
+                    "displayAs": "number",
+                    "visible": true,
+                    "order": 100006,
+                    "title": "Self-approved (%)",
+                    "allowSearch": false,
+                    "alignContent": "right",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "self_approved_pct",
+                    "numberFormat": "0.0"
+                  },
+                  {
+                    "fieldName": "cash_void_pct",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "float",
+                    "displayAs": "number",
+                    "visible": true,
+                    "order": 100007,
+                    "title": "Cash, void receipts (%)",
+                    "allowSearch": false,
+                    "alignContent": "right",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "cash_void_pct",
+                    "numberFormat": "0.0"
+                  },
+                  {
+                    "fieldName": "cash_other_pct",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "float",
+                    "displayAs": "number",
+                    "visible": true,
+                    "order": 100008,
+                    "title": "Cash, other receipts (%)",
+                    "allowSearch": false,
+                    "alignContent": "right",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false,
+                    "displayName": "cash_other_pct",
+                    "numberFormat": "0.0"
+                  }
+                ]
+              },
+              "invisibleColumns": [],
+              "allowHTMLByDefault": false,
+              "itemsPerPage": 25,
+              "paginationSize": "default",
+              "condensed": true,
+              "withRowNumber": false,
+              "frame": {
+                "showTitle": true,
+                "title": "Void profile of the selected restaurant"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 19,
+            "width": 6,
+            "height": 3
+          }
+        }
+      ],
+      "pageType": "PAGE_TYPE_CANVAS"
+    },
+    {
+      "name": "trust",
+      "displayName": "5 \u00b7 Can we trust it?",
+      "layout": [
+        {
+          "widget": {
+            "name": "text_043",
+            "multilineTextboxSpec": {
+              "lines": [
+                "## Can we trust it?\n",
+                "\n",
+                "There are **no fraud labels** in the data, so we test the score against the closest outside fact we have: **who later left the company** (HR marks them 'Deleted'). If the score picks up something real, flagged employees should leave more often. Then we show the data checks behind every number.\n"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 6,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "bar_044",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "sanity_tier",
+                  "fields": [
+                    {
+                      "name": "cohort",
+                      "expression": "`cohort`"
+                    },
+                    {
+                      "name": "sum(pct_left)",
+                      "expression": "SUM(`pct_left`)"
+                    },
+                    {
+                      "name": "cohort",
+                      "expression": "`cohort`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "cohort",
+                  "scale": {
+                    "type": "categorical",
+                    "sort": {
+                      "by": "y-reverse"
+                    }
+                  },
+                  "displayName": "Risk tier"
+                },
+                "y": {
+                  "fieldName": "sum(pct_left)",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Share who left",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                },
+                "color": {
+                  "fieldName": "cohort",
+                  "scale": {
+                    "type": "categorical",
+                    "mappings": [
+                      {
+                        "value": "Review first",
+                        "color": "#2A78D6"
+                      },
+                      {
+                        "value": "Watch",
+                        "color": "#888780"
+                      },
+                      {
+                        "value": "Normal",
+                        "color": "#BDBBB3"
+                      }
+                    ]
+                  },
+                  "displayName": "Tier"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Review-first employees left the company 1.5\u00d7 as often",
+                "showDescription": true,
+                "description": "Share of each tier marked 'Deleted' in HR. Review first 35.8% vs 24.0% of everyone else (Fisher exact test p = 0.008)."
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 3,
+            "width": 3,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "bar_045",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "sanity_signal",
+                  "fields": [
+                    {
+                      "name": "signal",
+                      "expression": "`signal`"
+                    },
+                    {
+                      "name": "sum(lift)",
+                      "expression": "SUM(`lift`)"
+                    },
+                    {
+                      "name": "reading",
+                      "expression": "`reading`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "sum(lift)",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "\u00d7 more likely to have left",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "none",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                },
+                "y": {
+                  "fieldName": "signal",
+                  "scale": {
+                    "type": "categorical",
+                    "sort": {
+                      "by": "x-reverse"
+                    }
+                  },
+                  "displayName": "Signal"
+                },
+                "color": {
+                  "fieldName": "reading",
+                  "scale": {
+                    "type": "categorical",
+                    "mappings": [
+                      {
+                        "value": "Carries the signal",
+                        "color": "#2A78D6"
+                      },
+                      {
+                        "value": "No clear difference",
+                        "color": "#BDBBB3"
+                      }
+                    ]
+                  },
+                  "displayName": "Reading"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Voids and walkouts carry the signal; discounts, comps and tips don't",
+                "showDescription": true,
+                "description": "How much more often the top 10% on each signal left, vs the other 90% (1.0 = no difference)."
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 3,
+            "width": 3,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "text_046",
+            "multilineTextboxSpec": {
+              "lines": [
+                "### What this tells us, honestly\n",
+                "\n",
+                "The **tier** (top 10% on several signals) works: flagged people left 1.5\u00d7 as often, 1.9\u00d7 when they are top 10% on both voids and walkouts. The **average score** does not separate on its own, because discounts, comps and big tips are mostly honest (promotions, service recovery). **Next version of the score: weight voids and walkouts more.** Leaving a job is not misconduct; this is a confidence check, not proof.\n"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 9,
+            "width": 6,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_047",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "quality_kpis",
+                  "fields": [
+                    {
+                      "name": "clean_receipts",
+                      "expression": "`clean_receipts`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "clean_receipts",
+                  "displayName": "Clean receipts",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Clean receipts",
+                "showDescription": true,
+                "description": "Raw \u2212 exact copies"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 11,
+            "width": 1,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_048",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "quality_kpis",
+                  "fields": [
+                    {
+                      "name": "copies_removed",
+                      "expression": "`copies_removed`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "copies_removed",
+                  "displayName": "Exact copies removed",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "none",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 0
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Exact copies removed",
+                "showDescription": true,
+                "description": "The only rows deleted"
+              }
+            }
+          },
+          "position": {
+            "x": 1,
+            "y": 11,
+            "width": 1,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_049",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "quality_kpis",
+                  "fields": [
+                    {
+                      "name": "unreconciled",
+                      "expression": "`unreconciled`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "unreconciled",
+                  "displayName": "Receipts lost",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "none",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 0
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Receipts lost",
+                "showDescription": true,
+                "description": "Bronze = silver + copies"
+              }
+            }
+          },
+          "position": {
+            "x": 2,
+            "y": 11,
+            "width": 1,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_050",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "quality_kpis",
+                  "fields": [
+                    {
+                      "name": "pct_balanced",
+                      "expression": "`pct_balanced`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "pct_balanced",
+                  "displayName": "Balance to the cent (%)",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "none",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 3
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Balance to the cent (%)",
+                "showDescription": true,
+                "description": "Money identity holds"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 11,
+            "width": 1,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_051",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "quality_kpis",
+                  "fields": [
+                    {
+                      "name": "pct_flagged",
+                      "expression": "`pct_flagged`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "pct_flagged",
+                  "displayName": "Flagged and kept (%)",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "none",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Flagged and kept (%)",
+                "showDescription": true,
+                "description": "Odd receipts = evidence"
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 11,
+            "width": 1,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_052",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "quality_kpis",
+                  "fields": [
+                    {
+                      "name": "gate_last_run",
+                      "expression": "`gate_last_run`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "gate_last_run",
+                  "displayName": "Quality gate, last run",
+                  "format": {
+                    "type": "plain"
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Quality gate, last run",
+                "showDescription": true,
+                "description": "Checks passed"
+              }
+            }
+          },
+          "position": {
+            "x": 5,
+            "y": 11,
+            "width": 1,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "line_053",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "quality",
+                  "fields": [
+                    {
+                      "name": "dt",
+                      "expression": "`dt`"
+                    },
+                    {
+                      "name": "pct_flagged",
+                      "expression": "`pct_flagged`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "encodings": {
+                "x": {
+                  "fieldName": "dt",
+                  "scale": {
+                    "type": "temporal"
+                  },
+                  "displayName": "Business day"
+                },
+                "y": {
+                  "fieldName": "pct_flagged",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "% flagged",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "none",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                },
+                "color": {
+                  "value": "#2A78D6"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Share of receipts with a data-quality flag, per day (kept, not deleted)"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 14,
+            "width": 3,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "bar_054",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "pairs_summary",
+                  "fields": [
+                    {
+                      "name": "employee_tier",
+                      "expression": "`employee_tier`"
+                    },
+                    {
+                      "name": "avg(median_share)",
+                      "expression": "AVG(`median_share`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "employee_tier",
+                  "scale": {
+                    "type": "categorical"
+                  },
+                  "displayName": "Employee tier"
+                },
+                "y": {
+                  "fieldName": "avg(median_share)",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Top manager's share",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 1
+                    }
+                  }
+                },
+                "color": {
+                  "value": "#2A78D6"
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "No sign of employee\u2013manager collusion",
+                "showDescription": true,
+                "description": "Median share of an employee's approvals that come from their most frequent manager. Same for flagged and normal staff."
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 14,
+            "width": 3,
+            "height": 6
+          }
+        }
+      ],
+      "pageType": "PAGE_TYPE_CANVAS"
+    }
+  ],
+  "uiSettings": {
+    "theme": {
+      "widgetHeaderAlignment": "ALIGNMENT_UNSPECIFIED"
+    }
+  }
+}

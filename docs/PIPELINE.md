@@ -1,6 +1,6 @@
 # How the pipeline works, and why
 
-Design notes for the Phase 2 pipeline: what each stage does, why it was built that way, and what each table is worth. For a quick read: sections 1, 2, 6 and 10.
+Design notes for the pipeline: what each stage does, why it was built that way, and what each table is worth. Phase 2 built the pipeline; Phase 4 added seven gold tables and the dashboard (section 13). For a quick read: sections 1, 2, 6, 10 and 13.
 
 Contents:
 1. The problem and the data
@@ -15,6 +15,7 @@ Contents:
 10. Results of the Databricks runs (Oct 28, 2026): 14-day demo and full 115-day run
 11. Limits and what we would do next
 12. Design FAQ
+13. Phase 4: review cases, dollars at risk, sanity check, deep dive and the dashboard
 
 ---
 
@@ -112,6 +113,7 @@ All rules are ported from Phase 1 (`phase1_eda/scripts/convert.py`, `clean.py`),
 | `mv_daily_store_kpis` | How did each store do each day? | Receipts, guests, sales, discounts, voids, walkouts, comps, tips and rates per store per day. Feeds the dashboard. |
 | `mv_data_quality_summary` | Can we trust today's data? | Per day: raw vs clean receipts, copies removed, unreconciled count (must be 0), % balanced, every flag count, rescued rows. |
 | `quality_gate_results` | Did the last runs pass? | Written by the job's quality gate: one row per check per run. |
+| `mv_review_cases`, `mv_review_case_receipts`, `mv_dollars_at_risk`, `mv_score_sanity_check`, `mv_store_void_profile`, `mv_store_void_reasons`, `mv_approval_pairs` | Phase 4: why is someone flagged, how much is worth a review, does the score mean anything, what kind of problem a store has, who approves whom | Section 13. |
 
 **Eligibility.** Phase 1 compared employees with $5,000+ in sales and 50+ card payments over 115 days; below that, one $30 void on $300 of sales is a 10% void rate. Gold scales the same bar per day to the days loaded (7 days → $304 and 4 card payments), so the table is right for 7 days or 115. With only 7 days, rates are noisier than in Phase 1; the score gets more reliable as days are added.
 
@@ -139,6 +141,9 @@ Two layers of checks: **expectations** inside the pipeline check each row as it 
 | Accuracy | Money identity: paid + gratuity = item sales − check discounts + tax | `flag_unbalanced` + gate (≥ 99.9%; Phase 1: 99.996%) | flag + fail job if below |
 | Accuracy | Same numbers as the independent Phase 1 implementation | `local_dry_run.py` (section 9) | done before deploy |
 | Privacy | No name / birth / payroll columns in any schema | bronze schema + quality gate | fail job |
+| Consistency | One review case per review-first / watch employee (Phase 4) | quality gate | fail job |
+| Validity | Dollars-at-risk excess never negative (Phase 4) | quality gate | fail job |
+| Completeness | Every review-first case has example receipts (Phase 4) | quality gate | fail job |
 
 Where to see the results: pipeline UI (each table shows its expectations and violation counts), `gold.mv_data_quality_summary`, `gold.quality_gate_results`.
 
@@ -334,7 +339,8 @@ Reading the line chart honestly: the **void rate is flat** all period (about 0.7
 - **Free Edition limits:** the full load needed an automatic recovery, and the recovery left one table wrong until we rebuilt it (section 10). On a paid workspace we would size compute for the initial backfill and keep the gate as the final check.
 - **Short windows are noisy.** With 14 days the employee rates move more than with 115; the bar is scaled to the days loaded, and the full run gives the reliable numbers.
 - **Job roles are unknown** (no lookup for job IDs), so part of a signal may come from the role (e.g. bartenders handle cash and voids).
-- **Not built yet:** manager–employee approval pairs, the Munster (store 80) deep dive, repeated tip padding, the dashboard as code in the bundle, alerts on score changes.
+- **Built in Phase 4:** manager–employee approval pairs, the Munster (store 80) deep dive (for every store), the dashboard as code in the bundle (section 13).
+- **Not built yet:** repeated tip padding, alerts on score changes, score v2 (weights voids and walkouts more, compares each employee with their own restaurant's median), a Genie space defined as code.
 
 ## 12. Design FAQ
 
@@ -349,3 +355,47 @@ Reading the line chart honestly: the **void rate is flat** all period (about 0.7
 - **"Why liquid clustering and not partitioning?"** Partitioning by day would make 115 small partitions per table and is fixed forever; liquid clustering adapts file layout to the filter columns and can be changed later.
 - **"Where is the personal data?"** Nowhere in the tables: the HR file's personal fields are never parsed. The gate checks every run.
 - **"Why these thresholds ($5K, 50 card payments)?"** Below them a single event swings the rate. Phase 1 chose them; gold scales them to the days loaded.
+
+## 13. Phase 4: review cases, dollars at risk, sanity check, deep dive and the dashboard
+
+In Phase 3 (Nov 19) we committed to four deliverables, all as new gold tables on this pipeline. They read only silver and gold tables, so they refresh with every job run, and three new quality-gate checks cover them (15 checks in total). Brief and commitments: [`PHASE4_BRIEF.md`](PHASE4_BRIEF.md).
+
+### The tables
+
+| Table | Grain | What it answers | How |
+|---|---|---|---|
+| `mv_review_cases` | 1 review-first / watch employee (287) | Why was this person flagged? | Signals from `mv_employee_risk_score` divided by the median eligible employee (`*_vs_median`), excess void and discount $ above the median rate × the employee's sales, and `why_flagged`: the top-10% signals in plain words, strongest first. `case_id` (C-001 = highest ranked) is what reports show, never `employee_id`. `is_deleted_in_hr` feeds the sanity check. |
+| `mv_review_case_receipts` | 1 case × evidence receipt (2,962) | Which receipts should a manager open? | Per case, the employee's 3 largest voids, discounts, walkouts and fully comped receipts (clean receipts only), with reason, approval (manager / self / none) and receipt totals. The receipt key finds the original in the POS. |
+| `mv_dollars_at_risk` | 1 restaurant (127) | How much is worth a review, and where? | For voids, discounts and comped receipts: `max(0, store $ − chain median rate × store sales)`. Total, per $1K of sales, annualized (× 365 / days loaded), and the store's review-first / watch employees. |
+| `mv_score_sanity_check` | 1 cohort (21) | Does the score mean anything? | Share of eligible employees marked `Deleted` in HR (they later left) by risk tier, by top-10% on each signal, by score quintile, and for voids + walkouts together; compared with everyone else (`lift`). |
+| `mv_store_void_profile` | 1 restaurant (127) | What kind of void problem is this? | Void lines per 100 receipts, share voided by the top 3 people, top approver's share, self-approved share, cash share on void vs other receipts, top reason, each with the chain median, and `void_pattern` in plain words. Built for every store; Munster is the first use. |
+| `mv_store_void_reasons` | 1 restaurant × reason | Why does it void? | Store share of void $ by reason vs the chain share. |
+| `mv_approval_pairs` | 1 employee × approving manager (13,182) | Does one manager approve one risky employee's voids and discounts? | Approvals with amount > 0 (self-approvals excluded), share of the employee's approved $, `is_dominant_pair` (80%+ and 10+ approvals) and both tiers. |
+
+All seven were tested before deploying: their SQL ran with PySpark on the 115-day clean data (the same data Phase 1 and the parity test use), and the base tables reproduced the 106 review-first employees.
+
+### Results (115 days)
+
+- **Dollars above the chain median: $609,365** in 115 days (voids $105,844, discounts $333,710, comps $169,811), **$1.93M a year**. The top 10 restaurants hold 40% (Ireland Road $38K, Morse Road $33K, Crestwood $32K, Brice Road $25K, Munster $23K). Discounts are 55% of the gap. This is the size of the gap worth reviewing, not proven loss: promotions, service recovery and honest mistakes are inside it.
+- **Review cases:** 106 review first + 181 watch. Review-first cases carry $142,528 in void and discount dollars above the median employee. Example (C-001, Clinton, score 96.4): walkouts on 0.7% of receipts where the median employee has none, voids 5.9×, discounts 2.5×, comps 3.2×, card tips over the bill 2.6×.
+- **Score sanity check:** 38 of the 106 review-first employees later left the company (35.8%) vs 579 of the other 2,410 (24.0%): lift 1.49, odds ratio 1.77, Fisher exact test p = 0.008. Top 10% on voids: 1.70×; on walkouts: 1.76×; on both: 1.88×. Discounts (1.09×), comps (1.00×) and tips over the bill (1.11×) don't separate, and the average score by quintile doesn't either (Q5 23.5% vs Q1 28.4%). Reading: the tier works and voids and walkouts carry the signal; the averaged score is diluted by mostly-honest signals. Next: score v2 weights voids and walkouts more. Leaving a job is not misconduct; this is a confidence check, not proof.
+- **Munster deep dive:** void rate 2.29% (2.87× the median store) and 27.5 voided lines per 100 receipts (median 7.6, 3.6×), high every month (2.0–2.6% vs 0.76–0.85% for the rest of the chain). But the voids are spread across 29 people (top 3 = 25% of void $; median store 33%), none are self-approved (chain 3%), the top approver's share (46%) is near the median store (39%), and cash rises on void receipts less than in a typical store (+3.7 points vs +4.5). Reasons: "customer changed" 39% (chain 28%) and "86'd item" 11% (chain 8%), fewer "wrong item" (7.5% vs 18%). Reading: an order-entry and stock process issue, not one person. 118 of 127 stores show the same "spread across the staff" pattern; 7 are concentrated in a few people. Caveat: the store effect also pushes 8 Munster employees into review first; score v2 should compare employees with their own restaurant.
+- **Approval pairs:** no collusion pattern. The median share of an employee's approved dollars that comes from their top manager is 47% for review first, 46% for watch and 45% for normal staff; 2 of the 478 pairs involving review-first employees are dominant (80%+), and neither pairs two flagged people.
+
+### The dashboard as code
+
+`resources/dashboards/register_risk_dashboard.yml` deploys the AI/BI dashboard **"Applebee's Register Risk Command Center"** with the bundle. Its definition, `src/dashboards/register_risk.lvdash.json`, is generated by `src/dashboards/build_dashboard.py` from the queries in `src/dashboards/datasets.py` (17 datasets, all on gold tables). First full run with these tables (Dec 6, 2026): job green, quality gate **15 of 15**. The SQL warehouse is found by name (`Serverless Starter Warehouse`, the Free Edition default) through a bundle lookup variable; credentials are embedded so viewers need no table grants.
+
+| Page | Question | Main widgets |
+|---|---|---|
+| 1 Overview | Where is money leaking, and how much? | 6 counters ($ above median, per year, top-10 share, review first, receipts, % balanced), top 15 restaurants by excess (stacked by lever), excess by lever, daily void and discount rates |
+| 2 Restaurants | Which restaurant first? | Ranking table (excess, per $1K, score, × chain on 4 signals, flagged staff, pattern), voids × vs discounts × scatter, review-first staff by restaurant |
+| 3 Review cases | Who, why, and which receipts? | Tier / restaurant / case filters, counters, review-first vs everyone else, case table with `why_flagged`, evidence receipts for the selected case |
+| 4 Deep dive | What kind of problem? | Restaurant filter (opens on Munster), void profile counters, monthly void rate vs the rest of the chain, reasons vs chain, pattern reading |
+| 5 Can we trust it? | Score and data | Share who left by tier, lift by signal, data-quality counters, last quality-gate run, % flagged per day, approval pairs |
+
+To change it: edit `datasets.py` or `build_dashboard.py`, run `python src/dashboards/build_dashboard.py`, then `databricks bundle deploy`.
+
+### Genie: questions in plain English
+
+A Genie agent, **Register Risk Q&A**, sits on six gold tables (`mv_dollars_at_risk`, `mv_store_risk_score`, `mv_store_void_profile`, `mv_daily_store_kpis`, `mv_score_sanity_check`, `mv_review_cases`) and runs on the Serverless Starter Warehouse. Its instructions say: results are risk signals, never proof; never show `employee_id` or `manager_id`, refer to people only by `case_id`; "dollars at risk" means dollars above the chain median rate. Example questions: *Which 5 restaurants have the most dollars above the median?*, *Why is case C-001 flagged?*, *How does Munster's void rate compare to the chain median?* It was created in the workspace UI (Genie agents are not part of the bundle yet).

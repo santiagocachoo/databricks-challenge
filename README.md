@@ -1,6 +1,6 @@
-# Applebee's Risk Signals: Databricks Pipeline
+# Applebee's Register Risk: from POS receipts to a review list
 
-Tec de Monterrey × Sun Holdings × Databricks Data Challenge · **Applebee's AI-Powered Fraud Detection** track · Phase 2 (pipeline)
+Tec de Monterrey × Sun Holdings × Databricks Data Challenge · **Applebee's AI-Powered Fraud Detection** track · Final product (Phase 4)
 
 A Lakeflow Declarative Pipeline, orchestrated by a Databricks job and deployed as a Databricks Asset Bundle, that turns 115 days of raw point-of-sale receipts from 127 RMH Applebee's restaurants into tables that answer one question: **where can money leak at the register (voids, discounts, comps, walkouts, tips, refunds), and who and where should a manager review first?**
 
@@ -8,7 +8,42 @@ The data has **no fraud labels**, so everything the pipeline produces is a **ris
 
 ---
 
-## At a glance: the Phase 2 deliverables
+## The final product (Phase 4)
+
+**A daily, explainable review list for restaurant managers, with the evidence attached**, built as gold tables on the pipeline below and delivered as an AI/BI dashboard, *Applebee's Register Risk Command Center*, deployed with the bundle.
+
+| Result (115 days) | Number | Where it comes from |
+|---|---|---|
+| Void, discount and comp dollars **above the chain median rate** | **$609K** (≈ **$1.93M per year**); the top 10 restaurants hold 40% | `gold.mv_dollars_at_risk` |
+| Employees to **review first** (top 10% on 3+ of 5 signals) | **106 of 2,516**, each with an anonymous case, the reason in plain words and the receipts to open | `gold.mv_review_cases`, `gold.mv_review_case_receipts` |
+| **Score sanity check**: review-first employees who later left the company | **35.8% vs 24.0%** of everyone else (1.5×, Fisher exact p = 0.008); voids and walkouts carry the signal | `gold.mv_score_sanity_check` |
+| **Munster deep dive** (voids 2.87× the chain median) | 3.6× more voided lines per receipt, spread across 29 people, none self-approved, no cash skew: a **process** problem, not one person | `gold.mv_store_void_profile`, `gold.mv_store_void_reasons` |
+| Employee–manager approval pairs | No collusion pattern: flagged and normal staff get the same share of approvals from their top manager (47% vs 45%) | `gold.mv_approval_pairs` |
+
+**Phase 3 commitments → where they are:**
+
+| Committed on Nov 19 | Delivered |
+|---|---|
+| 01 Review cases (signals vs median + example receipts) | [`mv_review_cases.sql`](src/transformations/gold/mv_review_cases.sql), [`mv_review_case_receipts.sql`](src/transformations/gold/mv_review_case_receipts.sql) · dashboard page 3 |
+| 02 Dollars at risk (excess above the chain median, per store and employee) | [`mv_dollars_at_risk.sql`](src/transformations/gold/mv_dollars_at_risk.sql), `excess_*` in `mv_review_cases` · dashboard pages 1–3 |
+| 03 Score sanity check (HR "Deleted" vs active) | [`mv_score_sanity_check.sql`](src/transformations/gold/mv_score_sanity_check.sql) · dashboard page 5 |
+| 04 Munster deep dive (reasons, who voids, who approves, cash vs card, by month) | [`mv_store_void_profile.sql`](src/transformations/gold/mv_store_void_profile.sql) (every store; opens on Munster) · dashboard page 4 |
+| If time allows: approval pairs · Genie | [`mv_approval_pairs.sql`](src/transformations/gold/mv_approval_pairs.sql) · Genie agent *Register Risk Q&A* on six gold tables ([PIPELINE.md §13](docs/PIPELINE.md#13-phase-4-review-cases-dollars-at-risk-sanity-check-deep-dive-and-the-dashboard)) |
+| If time allows: anomaly model | Not built on purpose: with no labels it can't be checked; the sanity check first shows which signals carry information |
+
+**The dashboard** ([`src/dashboards/`](src/dashboards/), generated from code by `build_dashboard.py`; every dataset reads gold tables only). Five pages, each answering one question for someone with no context:
+
+1. **Overview**: where is money leaking, and how much?
+2. **Restaurants**: which restaurant do we review first?
+3. **Review cases**: who do we review, why, and which receipts to open (anonymous case IDs, never names or employee IDs)
+4. **Deep dive**: what kind of problem does a restaurant have (a few people, one approver, or the whole process)?
+5. **Can we trust it?**: the score sanity check, the data-quality numbers and the last quality-gate run
+
+**Recommendation:** run the review list weekly; start with the top 10 restaurants by dollars above the median and the 106 review-first cases; treat Munster as an order-entry and stock process review, not an investigation; next version of the score weights voids and walkouts more. Brief and rubric: [`docs/PHASE4_BRIEF.md`](docs/PHASE4_BRIEF.md).
+
+---
+
+## The pipeline (Phase 2 deliverables)
 
 | Deliverable | Where |
 |---|---|
@@ -18,7 +53,7 @@ The data has **no fraud labels**, so everything the pipeline produces is a **ris
 | Transformations and the value of each table | [`src/transformations/`](src/transformations/) · [Tables](#tables-and-what-they-are-for) |
 | Data-quality checks | Expectations in every layer + [`src/validation/quality_gate.py`](src/validation/quality_gate.py) · [Data-quality checks](#data-quality-checks) |
 | Streaming, materialized views, liquid clustering, expectations | [Databricks features](#databricks-features-where-and-why) |
-| Analysis and business value | Gold tables + AI/BI dashboard · [Analysis](#analysis-who-and-where-to-look-first) |
+| Analysis and business value | Gold tables + AI/BI dashboard · [Analysis](#analysis-who-and-where-to-look-first) · [Final product](#the-final-product-phase-4) |
 
 Full design notes for every stage, table and check: [`docs/PIPELINE.md`](docs/PIPELINE.md). Screenshots of every run: [`docs/img/`](docs/img/).
 
@@ -26,7 +61,7 @@ Full design notes for every stage, table and check: [`docs/PIPELINE.md`](docs/PI
 
 ## Results
 
-- **All 115 days processed** (Apr 28 – Aug 20, 2026; 2,142,846 raw receipts): 229 exact copies removed, **2,142,617 clean receipts**, 99.996% of receipts financially balanced. Quality gate **12 / 12**.
+- **All 115 days processed** (Apr 28 – Aug 20, 2026; 2,142,846 raw receipts): 229 exact copies removed, **2,142,617 clean receipts**, 99.996% of receipts financially balanced. Quality gate **15 / 15** on the latest full run (12 / 12 in Phase 2, before the 3 Phase 4 checks).
 - **Exact parity with Phase 1.** Phase 1 cleaned the data with DuckDB on a laptop; this pipeline re-implements the rules in Spark. Both give the same clean receipts, copies, employees compared (2,516) and employees flagged (106) ([PIPELINE.md §9](docs/PIPELINE.md#9-proof-that-the-port-is-correct-parity-with-phase-1)).
 - **Incremental loading.** Adding a second week of files read only the new files: 136K rows, exactly the 136,487 new receipts ([screenshot](docs/img/06_incremental_week2_only_136k.png)).
 - **The safety net works.** On the full load, an automatic pipeline retry left the main receipt table wrong; the quality gate blocked the job, and only the affected tables were rebuilt ([details](#3-it-caught-a-real-error)).
@@ -58,6 +93,7 @@ flowchart LR
     G3["mv_store_risk_score"]
     G4["mv_daily_store_kpis"]
     G5["mv_data_quality_summary"]
+    G6["Phase 4: mv_review_cases<br/>mv_review_case_receipts<br/>mv_dollars_at_risk<br/>mv_score_sanity_check<br/>mv_store_void_profile / _reasons<br/>mv_approval_pairs"]
   end
   F1 --> B1
   F2 --> B2
@@ -73,14 +109,18 @@ flowchart LR
   S3 --> G3
   S3 --> G4
   S3 --> G5
+  G2 --> G6
+  S1 --> G6
   G2 --> Q["Job task 2:<br/>quality gate"]
   G5 --> Q
+  G6 --> Q
+  G6 --> D["AI/BI dashboard<br/>Register Risk Command Center"]
 ```
 
 - **Source:** one JSON file per business day (each receipt nests its item lines, discounts, payments, taxes and voids) plus lookup files for stores, sales channels and employees. Files are gzipped (~16× smaller) and land in a Unity Catalog volume.
 - **Bronze:** data exactly as received, with an explicit schema, ingestion metadata and a content fingerprint per receipt.
 - **Silver:** nested arrays flattened into line tables, types and labels cleaned, exact copies removed, one clean row per receipt with money totals and 20 flags.
-- **Gold:** risk signals and explainable risk scores per employee and per store, daily KPIs and a per-day data-quality report.
+- **Gold:** risk signals and explainable risk scores per employee and per store, daily KPIs and a per-day data-quality report; since Phase 4 also review cases with evidence receipts, dollars above the chain median, the score sanity check, a void profile for every store and approval pairs.
 - Naming follows the template: `st_` = streaming table, `mv_` = materialized view; each layer is its own schema (`workspace.bronze`, `.silver`, `.gold`). Pipeline graph of a real run: [screenshot](docs/img/05_pipeline_graph.png).
 
 ---
@@ -95,7 +135,7 @@ refresh_pipeline  ──►  quality_gate
 
 | | Design |
 |---|---|
-| **Tasks** | `refresh_pipeline`: triggered update of the whole pipeline (bronze → silver → gold; Databricks orders and parallelizes the tables from the code). `quality_gate`: notebook with 12 table-level checks, runs only if the pipeline succeeds. |
+| **Tasks** | `refresh_pipeline`: triggered update of the whole pipeline (bronze → silver → gold; Databricks orders and parallelizes the tables from the code). `quality_gate`: notebook with 15 table-level checks, runs only if the pipeline succeeds. |
 | **Trigger** | Daily at 06:00 America/Monterrey, after the previous business day's file lands. Deployed **paused** to save Free Edition compute; run on demand with `databricks bundle run`. A file-arrival trigger on the volume is the alternative we considered. |
 | **Failures** | `refresh_pipeline` retries once after 5 min (transient errors); `quality_gate` never retries (a failed check needs a person). Timeouts: 1 h per task, 2 h per job. Failure e-mail to the owner. Max 1 concurrent run, so two runs never write the same tables. |
 | **Reruns** | Idempotent: Auto Loader checkpoints mean a file is never loaded twice, and materialized views recompute from their inputs. *Repair run* re-runs only the failed task. A rule change is applied with a full refresh, rebuilding every table from the files in the volume. |
@@ -120,7 +160,7 @@ Each rule has an action. **FAIL** stops the pipeline, **DROP** removes the row a
 
 ### 2. After building: the quality gate (job task 2)
 
-[`src/validation/quality_gate.py`](src/validation/quality_gate.py) runs 12 checks on the finished tables. If any fails, the notebook raises an error, **the job fails and e-mails the owner**. Every result is appended to `gold.quality_gate_results`.
+[`src/validation/quality_gate.py`](src/validation/quality_gate.py) runs 15 checks on the finished tables. If any fails, the notebook raises an error, **the job fails and e-mails the owner**. Every result is appended to `gold.quality_gate_results`.
 
 | # | Dimension | Check | Rule |
 |---|---|---|---|
@@ -136,8 +176,11 @@ Each rule has an action. **FAIL** stops the pipeline, **DROP** removes the row a
 | 10 | Validity | Risk scores inside 0–100 | = 0 outside |
 | 11 | Validity | Eligible employees available for the score | ≥ 100 (got 2,516) |
 | 12 | Privacy | No name, birth-date or payroll columns in bronze, silver or gold | = 0 |
+| 13 | Consistency | One review case per review-first / watch employee (Phase 4) | = 0 differences |
+| 14 | Validity | Dollars-at-risk excess never negative (Phase 4) | = 0 |
+| 15 | Completeness | Every review-first case has example receipts (Phase 4) | = 0 missing |
 
-Result on the full run: **12 of 12 passed** ([screenshot](docs/img/23_quality_gate_12_of_12_full_run.png)).
+Result on the full 115-day run with the Phase 4 tables (Dec 6, 2026): **15 of 15 passed**. Phase 2 run: 12 of 12 ([screenshot](docs/img/23_quality_gate_12_of_12_full_run.png)).
 
 Money identity used by check 7: `amount paid + gratuity = item sales − check discounts + tax`.
 
@@ -159,7 +202,7 @@ Per-day quality report (raw vs clean receipts, copies removed, % balanced, % fla
 | **Expectations** | All three layers, all three actions | See [data-quality checks](#data-quality-checks). |
 | **Unity Catalog** | Schemas per layer, managed volume for raw files, table comments and properties (`quality`, `contains_pii`) | One governed place for files and tables. |
 | **Asset Bundles** | `databricks.yml`, `resources/` | Pipeline, job, schemas and volume deploy from git with one command. The same code was deployed to two workspaces (`-t dev`, `-t full`). |
-| **AI/BI dashboard** | On the gold tables | Analysis for managers, up to date after every run. |
+| **AI/BI dashboard** | On the gold tables, deployed by the bundle from [`src/dashboards/`](src/dashboards/) | Analysis for managers, up to date after every run; defined as code like everything else. |
 | Not used | Continuous streaming; a trained ML model | One file a day; no fraud labels to train or validate a model, so an explainable score comes first. |
 
 ---
@@ -179,6 +222,13 @@ Per-day quality report (raw vs clean receipts, copies removed, % balanced, % fla
 | gold | `mv_store_risk_score` | 1 restaurant | Same signals vs the chain median: where to look first |
 | gold | `mv_daily_store_kpis` | 1 restaurant × day | Dashboard trends |
 | gold | `mv_data_quality_summary` | 1 day | Data-quality evidence: raw vs clean, copies, balance, flags |
+| gold | `mv_review_cases` | 1 review-first / watch employee | Anonymous case ID, signals vs the median employee, dollars above the median, reason in plain words, HR status |
+| gold | `mv_review_case_receipts` | 1 case × evidence receipt | The receipts to open first: largest voids, discounts, walkouts, comps, with reason and approval |
+| gold | `mv_dollars_at_risk` | 1 restaurant | Void, discount and comp $ above the chain median rate, per $1K of sales and per year |
+| gold | `mv_score_sanity_check` | 1 cohort | Share of employees who later left, by tier, signal and score quintile, vs everyone else |
+| gold | `mv_store_void_profile` | 1 restaurant | Who voids (concentration), who approves, self-approval, cash on void receipts, pattern in plain words |
+| gold | `mv_store_void_reasons` | 1 restaurant × void reason | The store's mix of void reasons vs the chain |
+| gold | `mv_approval_pairs` | 1 employee × approving manager | Approval counts, dollars, share and dominant pairs, with both risk tiers |
 | gold | `quality_gate_results` | 1 check × run | History of every quality-gate run (written by the job) |
 
 Every transformation and why it exists: [PIPELINE.md §3–5](docs/PIPELINE.md#3-bronze-getting-the-raw-data-in).
@@ -209,8 +259,10 @@ databricks-challenge/
 ├── resources/
 │   ├── jobs/
 │   │   └── daily_orchestration_job.yml     job: 2 tasks, schedule, retries, timeouts, failure e-mail
-│   └── pipelines/
-│       └── lakeflow_pipeline.yml           pipeline + bronze/silver/gold schemas + landing volume
+│   ├── pipelines/
+│   │   └── lakeflow_pipeline.yml           pipeline + bronze/silver/gold schemas + landing volume
+│   └── dashboards/
+│       └── register_risk_dashboard.yml     AI/BI dashboard (Register Risk Command Center)
 ├── src/
 │   ├── transformations/                every file here is part of the pipeline
 │   │   ├── bronze/
@@ -226,13 +278,24 @@ databricks-challenge/
 │   │       ├── mv_employee_risk_score.sql  0–100 explainable score + tier per employee
 │   │       ├── mv_store_risk_score.sql     same per restaurant, vs the chain median
 │   │       ├── mv_daily_store_kpis.sql     daily KPIs per restaurant
-│   │       └── mv_data_quality_summary.sql per day: raw vs clean, copies, balance rate, every flag
+│   │       ├── mv_data_quality_summary.sql per day: raw vs clean, copies, balance rate, every flag
+│   │       ├── mv_review_cases.sql         Phase 4: one case per flagged employee, reason in plain words
+│   │       ├── mv_review_case_receipts.sql Phase 4: example receipts behind each case
+│   │       ├── mv_dollars_at_risk.sql      Phase 4: $ above the chain median per restaurant
+│   │       ├── mv_score_sanity_check.sql   Phase 4: flagged vs who later left (HR)
+│   │       ├── mv_store_void_profile.sql   Phase 4: void profile + reasons for every restaurant
+│   │       └── mv_approval_pairs.sql       Phase 4: employee–manager approval pairs
+│   ├── dashboards/
+│   │   ├── datasets.py                     dashboard queries (gold tables only)
+│   │   ├── build_dashboard.py              generates the dashboard definition
+│   │   └── register_risk.lvdash.json       generated AI/BI dashboard (5 pages)
 │   └── validation/
-│       ├── quality_gate.py                 job task 2: 12 table-level checks, fails the job on error
+│       ├── quality_gate.py                 job task 2: 15 table-level checks, fails the job on error
 │       └── local_dry_run.py                same logic locally with PySpark (parity test vs Phase 1)
 ├── docs/
 │   ├── PIPELINE.md                     design notes: every stage, table, check and decision
-│   ├── PHASE2_BRIEF.md                 the organizers' brief, rubric and template
+│   ├── PHASE2_BRIEF.md                 the organizers' Phase 2 brief, rubric and template
+│   ├── PHASE4_BRIEF.md                 the organizers' final brief, rubric, and Phase 3 commitments → where they are
 │   └── img/                            screenshots of the Databricks runs
 └── phase1_eda/                         Phase 1: local exploratory analysis with DuckDB (code, charts, findings)
 ```
@@ -250,7 +313,7 @@ brew tap databricks/tap && brew install databricks        # Databricks CLI (macO
 databricks auth login --host https://<your-workspace>.cloud.databricks.com
 # put the same URL in databricks.yml → targets.dev.workspace.host
 databricks bundle validate
-databricks bundle deploy        # creates schemas, landing volume, pipeline and job
+databricks bundle deploy        # creates schemas, landing volume, pipeline, job and dashboard
 ```
 
 The bundle owns the `bronze` / `silver` / `gold` schemas and the volume; don't create them by hand.
@@ -282,7 +345,7 @@ databricks bundle run daily_orchestration_job
 
 In the workspace: **Jobs & Pipelines** → `applebees_daily_orchestration` (task graph, quality-gate output) and `applebees_risk_pipeline` (table graph, row counts, expectation results).
 
-**Incremental load:** upload more day files to `checks/` and run the job again; only the new files are read. **Second workspace:** `databricks bundle deploy -t full` / `databricks bundle run -t full daily_orchestration_job` (add `-p <profile>` to the `fs` commands).
+**Incremental load:** upload more day files to `checks/` and run the job again; only the new files are read. **Dashboard:** after a run, open **Dashboards** → *Applebee's Register Risk Command Center*. To change it, edit `src/dashboards/` and run `python src/dashboards/build_dashboard.py`, then deploy. **Second workspace:** `databricks bundle deploy -t full` / `databricks bundle run -t full daily_orchestration_job` (add `-p <profile>` to the `fs` commands).
 
 ### 4. Local dry run (optional, no Databricks)
 

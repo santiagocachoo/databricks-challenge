@@ -59,6 +59,20 @@ CHECKS = [
     ("validity", "eligible employees available for the score",
      "SELECT count(*) FROM gold.mv_employee_risk_score",
      ">= 100", lambda v: v >= 100),
+    # Phase 4 deliverables: every review-first / watch employee has exactly one case, and no table reports
+    # negative "excess" dollars (excess is floored at the chain median by design).
+    ("consistency", "one review case per review-first / watch employee",
+     """SELECT abs((SELECT count(*) FROM gold.mv_employee_risk_score WHERE risk_tier IN ('review first', 'watch'))
+                 - (SELECT count(DISTINCT case_id) FROM gold.mv_review_cases))""",
+     "= 0", lambda v: v == 0),
+    ("validity", "dollars-at-risk excess never negative",
+     """SELECT count(*) FROM gold.mv_dollars_at_risk
+        WHERE least(excess_void_amount, excess_discount_amount, excess_comp_amount) < 0 OR excess_total_amount IS NULL""",
+     "= 0", lambda v: v == 0),
+    ("completeness", "every review-first case has example receipts",
+     """SELECT count(*) FROM gold.mv_review_cases c LEFT ANTI JOIN gold.mv_review_case_receipts r USING (case_id)
+        WHERE c.risk_tier = 'review first'""",
+     "= 0", lambda v: v == 0),
     # Store and channel tables legitimately have a "Name" column (place names), so a bare "name"
     # column only counts as personal data in an employee table.
     ("privacy", "no personal-data columns in bronze, silver or gold",
