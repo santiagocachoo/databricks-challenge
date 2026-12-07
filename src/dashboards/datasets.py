@@ -144,4 +144,21 @@ WITH top AS (
 SELECT initcap(employee_tier) AS employee_tier, count(*) AS employees, percentile(top_share, 0.5) AS median_share, sum(has_dominant) AS dominant_pairs
 FROM top GROUP BY employee_tier
 """),
+"monday_picks": ("Three restaurants per strategy", f"""
+SELECT CAST(monday AS STRING) AS review_date, strategy, position, store_name, location_id
+FROM {G}.mv_weekly_review_backtest
+LATERAL VIEW stack(2, 'Void dollars', volume_rank, 'Above median', excess_rank) t AS strategy, position
+WHERE position <= 3 ORDER BY monday DESC, strategy, position
+"""),
+"monday_coverage": ("Share of next week's excess covered", f"""
+SELECT CAST(monday AS STRING) AS review_date, strategy,
+       try_divide(sum(CASE WHEN position <= 3 THEN observed_excess ELSE 0 END),
+                  sum(observed_excess)) AS coverage
+FROM {G}.mv_weekly_review_backtest
+LATERAL VIEW stack(2, 'Void dollars', volume_rank, 'Above median', excess_rank) t AS strategy, position
+GROUP BY monday, strategy
+"""),
 }
+
+# Separate dataset keeps the historical comparison independent of the Monday selector.
+DATASETS["monday_history"] = ("All evaluable Mondays", DATASETS["monday_coverage"][1])

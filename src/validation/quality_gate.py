@@ -73,6 +73,13 @@ CHECKS = [
      """SELECT count(*) FROM gold.mv_review_cases c LEFT ANTI JOIN gold.mv_review_case_receipts r USING (case_id)
         WHERE c.risk_tier = 'review first'""",
      "= 0", lambda v: v == 0),
+    ("consistency", "three distinct restaurants per strategy per evaluable Monday",
+     """SELECT count(*) FROM (
+          SELECT monday FROM gold.mv_weekly_review_backtest GROUP BY monday
+          HAVING count_if(volume_rank <= 3) <> 3 OR count_if(excess_rank <= 3) <> 3
+             OR count(DISTINCT CASE WHEN volume_rank <= 3 THEN location_id END) <> 3
+             OR count(DISTINCT CASE WHEN excess_rank <= 3 THEN location_id END) <> 3
+        )""", "= 0", lambda v: v == 0),
     # Store and channel tables legitimately have a "Name" column (place names), so a bare "name"
     # column only counts as personal data in an employee table.
     ("privacy", "no personal-data columns in bronze, silver or gold",

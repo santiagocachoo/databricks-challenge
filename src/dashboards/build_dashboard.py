@@ -4,12 +4,13 @@ Builds the AI/BI (Lakeview) dashboard "Applebee's Register Risk" as code.
     python src/dashboards/build_dashboard.py      ->  src/dashboards/register_risk.lvdash.json
 
 The dashboard is deployed with the rest of the bundle (resources/dashboards/register_risk_dashboard.yml).
-Every dataset reads the gold tables only (datasets.py). Five pages, each answering one question in plain words:
+Every dataset reads the gold tables only (datasets.py). Six pages, each answering one question in plain words:
   1 Overview      Where is money leaking, and how much?
   2 Restaurants   Which restaurant do we review first?
   3 Review cases  Who do we review, and why? (anonymous case IDs + the receipts behind each case)
   4 Deep dive     What kind of problem is it? (any restaurant; opens on Munster)
   5 Trust         Can we trust the score and the data?
+  6 Monday Review Which three restaurants would we have reviewed?
 """
 import json, os, sys
 
@@ -346,6 +347,22 @@ p5 = [
         horizontal=False, fmt=PCT1, cat_title="Employee tier", val_title="Top manager's share", sort=None, agg="avg"),
 ]
 
+p6 = [
+    text(["# Which three restaurants would you review on Monday?",
+          "Both strategies use the preceding 28 days. Above median ranks void dollars above the typical restaurant’s void rate, adjusted for sales. The baseline ranks total void dollars."], 0, 0, 6, 2),
+    filt("filter-single-select", "review_date", "Review Monday", ["monday_picks", "monday_coverage"],
+         0, 2, 3, 2, default=["2026-06-01"]),
+    table("monday_picks", [("review_date", "Monday", "string", None), ("strategy", "Strategy", "string", None),
+          ("position", "Rank", "int", "0"), ("store_name", "Restaurant", "string", None)],
+          "Three reviews per strategy", 0, 4, 3, 6),
+    bar("monday_coverage", "strategy", "coverage", "Following week: share of chain excess covered", 3, 4, 3, 6,
+        fmt=PCT1, agg="avg", cat_title="Strategy", val_title="Coverage",
+        desc="Excess uses the median frozen on Sunday. Clearing the filter shows mean weekly coverage."),
+    bar("monday_history", "strategy", "coverage", "All evaluable weeks: average coverage", 0, 10, 6, 5,
+        fmt=PCT1, agg="avg", cat_title="Strategy", val_title="Mean weekly coverage",
+        desc="Each week carries equal weight. Weeks with zero chain excess have undefined coverage and are excluded."),
+]
+
 def taller_header(widgets):
     for w in widgets:
         if w["position"]["y"] > 0:
@@ -355,11 +372,11 @@ def taller_header(widgets):
     return widgets
 
 
-for _p in (p1, p2, p3, p4, p5):
+for _p in (p1, p2, p3, p4, p5, p6):
     taller_header(_p)
 
 PAGES = [("overview", "1 · Overview", p1), ("restaurants", "2 · Restaurants", p2), ("cases", "3 · Review cases", p3),
-         ("deep_dive", "4 · Deep dive", p4), ("trust", "5 · Can we trust it?", p5)]
+         ("deep_dive", "4 · Deep dive", p4), ("trust", "5 · Can we trust it?", p5), ("monday_review", "6 · Monday Review", p6)]
 
 dashboard = {
     "datasets": [{"name": k, "displayName": v[0], "queryLines": [l + "\n" for l in v[1].strip().splitlines()]} for k, v in DATASETS.items()],
